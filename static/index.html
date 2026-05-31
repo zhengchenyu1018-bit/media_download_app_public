@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Video Download App</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <section class="workspace" aria-label="Video downloader">
+        <div class="intro">
+          <p class="eyebrow">Local downloader</p>
+          <h1>Download YouTube videos.</h1>
+        </div>
+
+        <form class="download-form" id="downloadForm">
+          <label for="url">Video URL</label>
+          <div class="url-row">
+            <input id="url" name="url" type="url" placeholder="https://..." autocomplete="off" required />
+            <button type="button" id="pasteButton" title="Paste from clipboard">Paste</button>
+          </div>
+
+          <div class="select-grid">
+            <label class="select-label" for="quality">
+              <span>Quality</span>
+              <select id="quality" name="quality">
+                <option value="compatible">Compatible MP4</option>
+                <option value="hd">HD MP4</option>
+                <option value="720">720p MP4</option>
+                <option value="480">480p MP4</option>
+                <option value="360">360p MP4</option>
+                <option value="audio">MP3 audio</option>
+              </select>
+            </label>
+
+            <label class="select-label" for="browser">
+              <span>Cookies</span>
+              <select id="browser" name="browser">
+                <option value="none">No browser cookies</option>
+                <option value="safari">Safari</option>
+                <option value="chrome">Chrome</option>
+                <option value="firefox">Firefox</option>
+                <option value="edge">Microsoft Edge</option>
+                <option value="brave">Brave</option>
+                <option value="chromium">Chromium</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="actions">
+            <button type="button" id="previewButton">Find video</button>
+            <button type="submit" id="downloadButton">Download MP4</button>
+          </div>
+        </form>
+
+        <article class="preview hidden" id="preview" aria-live="polite">
+          <img id="thumbnail" alt="" />
+          <div>
+            <p id="videoTitle"></p>
+            <span id="videoMeta"></span>
+          </div>
+        </article>
+
+        <section class="status-panel" aria-live="polite">
+          <div class="status-line">
+            <span id="statusText">Ready</span>
+            <span id="progressText"></span>
+          </div>
+          <div class="meter" aria-hidden="true">
+            <span id="meterFill"></span>
+          </div>
+          <a class="download-link hidden" id="fileLink" href="#">Save downloaded file</a>
+        </section>
+
+        <p class="note">For YouTube 403 or sign-in errors, use Compatible MP4 and choose the browser where you are already logged in. Only download videos you own, have permission to download, or are allowed to download.</p>
+
+        <section class="publer-panel" aria-label="Publer downloader">
+          <div>
+            <p class="panel-kicker">Publer fallback</p>
+            <h2>Use Publer downloader</h2>
+          </div>
+          <p class="publer-copy">Publer opens separately because it blocks embedded pages.</p>
+          <div class="publer-actions">
+            <button type="button" id="publerButton">Copy URL & Open Publer</button>
+            <a id="publerLink" href="https://publer.com/tools/youtube-video-downloader" target="_blank" rel="noopener">Open Publer</a>
+          </div>
+          <p class="publer-status" id="publerStatus" aria-live="polite"></p>
+        </section>
+      </section>
+    </main>
+    <script src="/static/app.js"></script>
+  </body>
+</html>
