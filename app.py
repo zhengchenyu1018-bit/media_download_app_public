@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
 import re
 import threading
@@ -19,7 +20,8 @@ except ImportError:  # pragma: no cover - exercised by manual startup
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
-DOWNLOAD_DIR = ROOT / "downloads"
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/tmp/video-downloads" if IS_VERCEL else str(ROOT / "downloads")))
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8080"))
 BROWSER_COOKIE_SOURCES = {"none", "safari", "chrome", "firefox", "edge", "brave", "chromium"}
@@ -27,6 +29,12 @@ DOWNLOAD_QUALITIES = {"compatible", "hd", "720", "480", "360", "audio"}
 
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
+
+
+def api_dependency_error() -> Optional[tuple[dict[str, Any], int]]:
+    if yt_dlp is None:
+        return {"error": "yt-dlp is not installed. Run .venv/bin/python -m pip install -r requirements.txt"}, 500
+    return None
 
 
 def json_response(handler: SimpleHTTPRequestHandler, payload: Any, status: int = 200) -> None:
@@ -41,6 +49,14 @@ def json_response(handler: SimpleHTTPRequestHandler, payload: Any, status: int =
 def read_json(handler: SimpleHTTPRequestHandler) -> dict[str, Any]:
     length = int(handler.headers.get("Content-Length", "0"))
     raw = handler.rfile.read(length)
+    if not raw:
+        return {}
+    return json.loads(raw.decode("utf-8"))
+
+
+def read_wsgi_json(environ: dict[str, Any]) -> dict[str, Any]:
+    length = int(environ.get("CONTENT_LENGTH") or "0")
+    raw = environ["wsgi.input"].read(length)
     if not raw:
         return {}
     return json.loads(raw.decode("utf-8"))
@@ -126,6 +142,28 @@ def get_job(job_id: str) -> Optional[dict[str, Any]]:
         return dict(job) if job else None
 
 
+def video_info_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    dependency_error = api_dependency_error()
+    if dependency_error:
+        return dependency_error
+
+    url = str(payload.get("url", "")).strip()
+    browser = str(payload.get("browser", "none")).strip().lower()
+    if not url:
+        return {"error": "Paste a video URL first."}, 400
+    if browser not in BROWSER_COOKIE_SOURCES:
+        return {"error": "Unknown browser cookie source."}, 400
+    if IS_VERCEL and browser != "none":
+        return {"error": "Browser cookies are only available when the app runs on your computer."}, 400
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_options(browser)) as ydl:
+            info = ydl.extract_info(url, download=False)
+        return {"video": public_info(info)}, 200
+    except Exception as exc:  # noqa: BLE001
+        return {"error": friendly_error(exc, url)}, 400
+
+
 def is_youtube_url(url: str) -> bool:
     host = urlparse(url).netloc.lower()
     return "youtube.com" in host or "youtu.be" in host
@@ -159,6 +197,42 @@ def youtube_extractor_args(url: str) -> dict[str, Any]:
     if not is_youtube_url(url):
         return {}
     return {"youtube": {"player_client": ["android_vr"]}}
+
+
+def start_download_payload(payload: dict[str, Any], inline: bool = False) -> tuple[dict[str, Any], int]:
+    dependency_error = api_dependency_error()
+    if dependency_error:
+        return dependency_error
+
+    url = str(payload.get("url", "")).strip()
+    mode = str(payload.get("mode", "video"))
+    quality = str(payload.get("quality", "compatible")).strip().lower()
+    browser = str(payload.get("browser", "none")).strip().lower()
+    if mode == "audio":
+        quality = "audio"
+    if not url:
+        return {"error": "Paste a video URL first."}, 400
+    if mode not in {"video", "audio"}:
+        return {"error": "Unknown download mode."}, 400
+    if quality not in DOWNLOAD_QUALITIES:
+        return {"error": "Unknown download quality."}, 400
+    if browser not in BROWSER_COOKIE_SOURCES:
+        return {"error": "Unknown browser cookie source."}, 400
+    if IS_VERCEL and browser != "none":
+        return {"error": "Browser cookies are only available when the app runs on your computer."}, 400
+
+    job_id = uuid.uuid4().hex
+    set_job(job_id, id=job_id, status="queued", progress=0, message="Queued")
+    if inline:
+        download_worker(job_id, url, quality, browser)
+    else:
+        thread = threading.Thread(target=download_worker, args=(job_id, url, quality, browser), daemon=True)
+        thread.start()
+    payload = {"job_id": job_id}
+    job = get_job(job_id)
+    if job:
+        payload["job"] = job
+    return payload, 202
 
 
 def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
@@ -269,54 +343,96 @@ class AppHandler(SimpleHTTPRequestHandler):
         return self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
-        if yt_dlp is None:
-            return json_response(
-                self,
-                {"error": "yt-dlp is not installed. Run .venv/bin/python -m pip install -r requirements.txt"},
-                500,
-            )
-
         try:
             payload = read_json(self)
         except json.JSONDecodeError:
             return json_response(self, {"error": "Invalid JSON"}, 400)
 
         if self.path == "/api/info":
-            url = str(payload.get("url", "")).strip()
-            browser = str(payload.get("browser", "none")).strip().lower()
-            if not url:
-                return json_response(self, {"error": "Paste a video URL first."}, 400)
-            if browser not in BROWSER_COOKIE_SOURCES:
-                return json_response(self, {"error": "Unknown browser cookie source."}, 400)
-            try:
-                with yt_dlp.YoutubeDL(ydl_options(browser)) as ydl:
-                    info = ydl.extract_info(url, download=False)
-                return json_response(self, {"video": public_info(info)})
-            except Exception as exc:  # noqa: BLE001
-                return json_response(self, {"error": friendly_error(exc, url)}, 400)
+            response_payload, status = video_info_payload(payload)
+            return json_response(self, response_payload, status)
 
         if self.path == "/api/download":
-            url = str(payload.get("url", "")).strip()
-            mode = str(payload.get("mode", "video"))
-            quality = str(payload.get("quality", "compatible")).strip().lower()
-            browser = str(payload.get("browser", "none")).strip().lower()
-            if mode == "audio":
-                quality = "audio"
-            if not url:
-                return json_response(self, {"error": "Paste a video URL first."}, 400)
-            if mode not in {"video", "audio"}:
-                return json_response(self, {"error": "Unknown download mode."}, 400)
-            if quality not in DOWNLOAD_QUALITIES:
-                return json_response(self, {"error": "Unknown download quality."}, 400)
-            if browser not in BROWSER_COOKIE_SOURCES:
-                return json_response(self, {"error": "Unknown browser cookie source."}, 400)
-            job_id = uuid.uuid4().hex
-            set_job(job_id, id=job_id, status="queued", progress=0, message="Queued")
-            thread = threading.Thread(target=download_worker, args=(job_id, url, quality, browser), daemon=True)
-            thread.start()
-            return json_response(self, {"job_id": job_id}, 202)
+            response_payload, status = start_download_payload(payload)
+            return json_response(self, response_payload, status)
 
         return self.send_error(HTTPStatus.NOT_FOUND)
+
+
+def wsgi_response(
+    start_response: Any,
+    payload: bytes,
+    status: int = 200,
+    headers: Optional[list[tuple[str, str]]] = None,
+) -> list[bytes]:
+    response_headers = headers or []
+    response_headers.append(("Content-Length", str(len(payload))))
+    start_response(f"{status} {HTTPStatus(status).phrase}", response_headers)
+    return [payload]
+
+
+def wsgi_json(start_response: Any, payload: Any, status: int = 200) -> list[bytes]:
+    body = json.dumps(payload).encode("utf-8")
+    return wsgi_response(start_response, body, status, [("Content-Type", "application/json; charset=utf-8")])
+
+
+def serve_wsgi_file(start_response: Any, path: Path, as_attachment: bool = False) -> list[bytes]:
+    if not path.exists() or not path.is_file():
+        return wsgi_json(start_response, {"error": "Not found"}, 404)
+    content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    headers = [("Content-Type", content_type)]
+    if as_attachment:
+        headers.append(("Content-Disposition", f'attachment; filename="{path.name}"'))
+    return wsgi_response(start_response, path.read_bytes(), 200, headers)
+
+
+def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]:
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    path = environ.get("PATH_INFO") or "/"
+
+    try:
+        if method == "GET":
+            if path == "/":
+                return serve_wsgi_file(start_response, STATIC_DIR / "index.html")
+            if path.startswith("/static/"):
+                requested = unquote(path.removeprefix("/static/"))
+                if "/" in requested or "\\" in requested:
+                    return wsgi_json(start_response, {"error": "Bad request"}, 400)
+                return serve_wsgi_file(start_response, STATIC_DIR / requested)
+            if path.startswith("/downloads/"):
+                requested = unquote(path.removeprefix("/downloads/"))
+                if "/" in requested or "\\" in requested:
+                    return wsgi_json(start_response, {"error": "Bad request"}, 400)
+                return serve_wsgi_file(start_response, DOWNLOAD_DIR / requested, as_attachment=True)
+            if path.startswith("/api/jobs/"):
+                job_id = path.rsplit("/", 1)[-1]
+                job = get_job(job_id)
+                if not job:
+                    return wsgi_json(start_response, {"error": "Job not found"}, 404)
+                return wsgi_json(start_response, job)
+            return wsgi_json(start_response, {"error": "Not found"}, 404)
+
+        if method == "POST":
+            try:
+                payload = read_wsgi_json(environ)
+            except json.JSONDecodeError:
+                return wsgi_json(start_response, {"error": "Invalid JSON"}, 400)
+
+            if path == "/api/info":
+                response_payload, status = video_info_payload(payload)
+                return wsgi_json(start_response, response_payload, status)
+            if path == "/api/download":
+                response_payload, status = start_download_payload(payload, inline=IS_VERCEL)
+                return wsgi_json(start_response, response_payload, status)
+            return wsgi_json(start_response, {"error": "Not found"}, 404)
+
+        return wsgi_json(start_response, {"error": "Method not allowed"}, 405)
+    except Exception as exc:  # noqa: BLE001
+        return wsgi_json(start_response, {"error": str(exc)}, 500)
+
+
+# Vercel's Python runtime looks for a top-level WSGI app named `app`.
+app = vercel_wsgi_app
 
 
 def main() -> None:

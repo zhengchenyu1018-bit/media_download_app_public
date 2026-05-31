@@ -144,19 +144,45 @@ form.addEventListener("submit", async (event) => {
   fileLink.classList.add("hidden");
 
   try {
-    const { job_id: jobId } = await postJson("/api/download", {
+    const { job_id: jobId, job } = await postJson("/api/download", {
       url,
       mode: selectedMode(),
       quality: selectedQuality(),
       browser: selectedBrowser(),
     });
-    pollTimer = setInterval(() => pollJob(jobId), 1000);
-    pollJob(jobId);
+    if (job) {
+      renderJob(job);
+    }
+    if (!job || !["complete", "error"].includes(job.status)) {
+      pollTimer = setInterval(() => pollJob(jobId), 1000);
+      pollJob(jobId);
+    }
   } catch (error) {
     setStatus(error.message);
     setBusy(false);
   }
 });
+
+function renderJob(job) {
+  const progress = typeof job.progress === "number" ? Math.max(0, Math.min(100, job.progress)) : null;
+  setStatus(job.message || job.status, progress);
+
+  if (job.status === "complete") {
+    clearInterval(pollTimer);
+    setBusy(false);
+    if (job.download_url) {
+      fileLink.href = job.download_url;
+      fileLink.download = job.filename || "";
+      fileLink.classList.remove("hidden");
+    }
+  }
+
+  if (job.status === "error") {
+    clearInterval(pollTimer);
+    setBusy(false);
+    meterFill.style.width = "0%";
+  }
+}
 
 async function pollJob(jobId) {
   try {
@@ -165,25 +191,7 @@ async function pollJob(jobId) {
     if (!response.ok) {
       throw new Error(job.error || "Could not read download status.");
     }
-
-    const progress = typeof job.progress === "number" ? Math.max(0, Math.min(100, job.progress)) : null;
-    setStatus(job.message || job.status, progress);
-
-    if (job.status === "complete") {
-      clearInterval(pollTimer);
-      setBusy(false);
-      if (job.download_url) {
-        fileLink.href = job.download_url;
-        fileLink.download = job.filename || "";
-        fileLink.classList.remove("hidden");
-      }
-    }
-
-    if (job.status === "error") {
-      clearInterval(pollTimer);
-      setBusy(false);
-      meterFill.style.width = "0%";
-    }
+    renderJob(job);
   } catch (error) {
     clearInterval(pollTimer);
     setStatus(error.message);
