@@ -433,6 +433,8 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
 
 # Vercel's Python runtime looks for a top-level WSGI app named `app`.
 app = vercel_wsgi_app
+application = app
+handler = app
 
 
 def main() -> None:

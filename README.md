@@ -12,7 +12,7 @@ python3 -m venv .venv
 ## Run
 
 ```bash
-.venv/bin/python app.py
+.venv/bin/python server.py
 ```
 
 Then open:
@@ -27,7 +27,7 @@ Only download videos that you own, have permission to download, or are allowed t
 
 ## Vercel
 
-The project includes a Vercel-compatible WSGI `app` in `app.py` and routes requests through `vercel.json`.
+The project includes a Vercel-compatible WSGI `app` exported from `api/index.py` and routes requests through `vercel.json`.
 
 Notes:
 
