@@ -52,3 +52,17 @@ gcloud run deploy video-download-app \
 ```
 
 Cloud Run storage is temporary. Downloaded files can disappear when an instance restarts, so add Google Cloud Storage if you need persistent file storage.
+
+## Compute Engine VM
+
+The app can run on a persistent VM with browser-cookie support. Set `HOST=0.0.0.0` so the VM can accept external traffic, and set `APP_USERNAME` plus `APP_PASSWORD` to protect the downloader with HTTP Basic Auth.
+
+Example service environment:
+
+```text
+HOST=0.0.0.0
+PORT=8080
+DOWNLOAD_DIR=/opt/video-download-app/downloads
+APP_USERNAME=admin
+APP_PASSWORD=change-this-password
+```

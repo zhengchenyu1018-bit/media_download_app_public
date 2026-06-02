@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import os
 import re
+import secrets
 import threading
 import uuid
 from http import HTTPStatus
@@ -24,6 +26,8 @@ IS_VERCEL = bool(os.environ.get("VERCEL"))
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/tmp/video-downloads" if IS_VERCEL else str(ROOT / "downloads")))
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8080"))
+AUTH_USERNAME = os.environ.get("APP_USERNAME", "").strip()
+AUTH_PASSWORD = os.environ.get("APP_PASSWORD", "")
 BROWSER_COOKIE_SOURCES = {"none", "safari", "chrome", "firefox", "edge", "brave", "chromium"}
 DOWNLOAD_QUALITIES = {"compatible", "hd", "720", "480", "360", "audio"}
 
@@ -60,6 +64,32 @@ def read_wsgi_json(environ: dict[str, Any]) -> dict[str, Any]:
     if not raw:
         return {}
     return json.loads(raw.decode("utf-8"))
+
+
+def auth_enabled() -> bool:
+    return bool(AUTH_USERNAME and AUTH_PASSWORD)
+
+
+def is_authorized(auth_header: Optional[str]) -> bool:
+    if not auth_enabled():
+        return True
+    if not auth_header or not auth_header.startswith("Basic "):
+        return False
+    try:
+        decoded = base64.b64decode(auth_header.removeprefix("Basic "), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    username, separator, password = decoded.partition(":")
+    if not separator:
+        return False
+    return secrets.compare_digest(username, AUTH_USERNAME) and secrets.compare_digest(password, AUTH_PASSWORD)
+
+
+def auth_headers() -> list[tuple[str, str]]:
+    return [
+        ("Content-Type", "text/plain; charset=utf-8"),
+        ("WWW-Authenticate", 'Basic realm="Video Download App", charset="UTF-8"'),
+    ]
 
 
 def public_info(info: dict[str, Any]) -> dict[str, Any]:
@@ -312,7 +342,21 @@ class AppHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    def require_auth(self) -> bool:
+        if is_authorized(self.headers.get("Authorization")):
+            return False
+        body = b"Authentication required."
+        self.send_response(HTTPStatus.UNAUTHORIZED)
+        for key, value in auth_headers():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return True
+
     def do_GET(self) -> None:
+        if self.require_auth():
+            return
         parsed = urlparse(self.path)
         if parsed.path == "/":
             self.path = "/static/index.html"
@@ -343,6 +387,8 @@ class AppHandler(SimpleHTTPRequestHandler):
         return self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
+        if self.require_auth():
+            return
         try:
             payload = read_json(self)
         except json.JSONDecodeError:
@@ -376,6 +422,12 @@ def wsgi_json(start_response: Any, payload: Any, status: int = 200) -> list[byte
     return wsgi_response(start_response, body, status, [("Content-Type", "application/json; charset=utf-8")])
 
 
+def wsgi_auth_required(environ: dict[str, Any], start_response: Any) -> Optional[list[bytes]]:
+    if is_authorized(environ.get("HTTP_AUTHORIZATION")):
+        return None
+    return wsgi_response(start_response, b"Authentication required.", 401, auth_headers())
+
+
 def serve_wsgi_file(start_response: Any, path: Path, as_attachment: bool = False) -> list[bytes]:
     if not path.exists() or not path.is_file():
         return wsgi_json(start_response, {"error": "Not found"}, 404)
@@ -391,6 +443,10 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
     path = environ.get("PATH_INFO") or "/"
 
     try:
+        auth_response = wsgi_auth_required(environ, start_response)
+        if auth_response is not None:
+            return auth_response
+
         if method == "GET":
             if path == "/":
                 return serve_wsgi_file(start_response, STATIC_DIR / "index.html")
