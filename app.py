@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from html import escape
 import json
 import mimetypes
 import os
@@ -11,7 +10,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 try:
     import yt_dlp
@@ -84,16 +83,8 @@ def clean_filename(name: str) -> str:
 
 def friendly_error(error: Exception, url: str = "", quality: str = "compatible") -> str:
     message = str(error)
-    lowered = message.lower()
     if "HTTP Error 403" in message or "Forbidden" in message:
         if is_youtube_url(url):
-            if IS_VERCEL:
-                return (
-                    "YouTube refused this media request. The hosted Vercel app cannot use "
-                    "cookies from Chrome on your iPhone, so sign-in, private, age-restricted, "
-                    "or region-blocked videos may not download. Try a public video with "
-                    "Compatible MP4, or run the app locally on your computer for browser-cookie support."
-                )
             if quality != "compatible":
                 return (
                     "YouTube refused this media request with HTTP 403. "
@@ -112,19 +103,7 @@ def friendly_error(error: Exception, url: str = "", quality: str = "compatible")
             "the cookies menu and try again. Also make sure the video is public "
             "or that you have permission to download it."
         )
-    if (
-        "sign in" in lowered
-        or "sign-in" in lowered
-        or "login" in lowered
-        or "private video" in lowered
-        or "confirm your age" in lowered
-    ):
-        if IS_VERCEL:
-            return (
-                "This video appears to require sign-in. The hosted Vercel app cannot use "
-                "cookies from Chrome on your iPhone. Try a public video, or run the app "
-                "locally on your computer if you need browser-cookie support."
-            )
+    if "Sign in" in message or "login" in message.lower():
         return "This video appears to require sign-in. Choose your browser in the cookies menu and try again."
     return message
 
@@ -256,131 +235,6 @@ def start_download_payload(payload: dict[str, Any], inline: bool = False) -> tup
     return payload, 202
 
 
-def direct_download_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    dependency_error = api_dependency_error()
-    if dependency_error:
-        return dependency_error
-
-    url = str(payload.get("url", "")).strip()
-    quality = str(payload.get("quality", "compatible")).strip().lower()
-    browser = str(payload.get("browser", "none")).strip().lower()
-    if not url:
-        return {"error": "Paste a video URL first."}, 400
-    if browser not in BROWSER_COOKIE_SOURCES:
-        return {"error": "Unknown browser cookie source."}, 400
-
-    # Hosted mobile downloads cannot depend on local browser cookies, ffmpeg
-    # merges, or temporary Vercel storage. Use a single public MP4 stream.
-    if IS_VERCEL:
-        browser = "none"
-        quality = "compatible"
-    elif quality not in DOWNLOAD_QUALITIES:
-        return {"error": "Unknown download quality."}, 400
-
-    try:
-        options = ydl_options(
-            browser,
-            {
-                "format": format_selector(url, quality),
-                "extractor_args": youtube_extractor_args(url),
-            },
-        )
-        with yt_dlp.YoutubeDL(options) as ydl:
-            info = ydl.extract_info(url, download=False)
-        media_url = info.get("url")
-        if not media_url:
-            return {"error": "This video does not expose a single mobile-downloadable MP4 stream."}, 400
-        return {"url": media_url, "title": info.get("title") or "video"}, 200
-    except Exception as exc:  # noqa: BLE001
-        return {"error": friendly_error(exc, url, quality)}, 400
-
-
-def mobile_fallback_html(source_url: str, error: str) -> bytes:
-    safe_url = escape(source_url)
-    safe_error = escape(error)
-    publer_url = "https://publer.com/tools/youtube-video-downloader"
-    return f"""<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Download fallback</title>
-    <style>
-      * {{ box-sizing: border-box; }}
-      body {{
-        margin: 0;
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
-        padding: 22px;
-        background: #f3f5ef;
-        color: #1c2220;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      }}
-      main {{
-        width: min(620px, 100%);
-        background: #fffdfa;
-        border: 1px solid #d9ddd3;
-        border-radius: 8px;
-        padding: 24px;
-        box-shadow: 0 20px 60px rgba(28, 34, 32, 0.12);
-      }}
-      h1 {{ margin: 0 0 12px; font-size: 2rem; line-height: 1; }}
-      p {{ color: #66716b; line-height: 1.45; }}
-      textarea {{
-        width: 100%;
-        min-height: 96px;
-        border: 1px solid #d9ddd3;
-        border-radius: 8px;
-        padding: 12px;
-        font: inherit;
-      }}
-      .actions {{ display: grid; gap: 10px; margin-top: 14px; }}
-      button, a {{
-        min-height: 48px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        border: 0;
-        border-radius: 8px;
-        padding: 0 16px;
-        font: inherit;
-        font-weight: 800;
-        text-decoration: none;
-      }}
-      button {{ color: #ffffff; background: #186b65; }}
-      a {{ color: #1c2220; background: #e8ece2; }}
-      .error {{ color: #9a4b2f; font-weight: 700; }}
-    </style>
-  </head>
-  <body>
-    <main>
-      <h1>YouTube blocked the hosted downloader.</h1>
-      <p class="error">{safe_error}</p>
-      <p>On iPhone Chrome, use the external Publer downloader when YouTube asks the Vercel server to sign in.</p>
-      <textarea id="videoUrl" readonly>{safe_url}</textarea>
-      <div class="actions">
-        <button id="copyButton" type="button">Copy Video URL</button>
-        <a href="{publer_url}" target="_blank" rel="noopener">Open Publer Downloader</a>
-      </div>
-    </main>
-    <script>
-      document.getElementById("copyButton").addEventListener("click", async () => {{
-        const input = document.getElementById("videoUrl");
-        try {{
-          await navigator.clipboard.writeText(input.value);
-          document.getElementById("copyButton").textContent = "Copied";
-        }} catch {{
-          input.focus();
-          input.select();
-          document.getElementById("copyButton").textContent = "Select and Copy";
-        }}
-      }});
-    </script>
-  </body>
-</html>""".encode("utf-8")
-
-
 def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
     DOWNLOAD_DIR.mkdir(exist_ok=True)
     set_job(job_id, status="starting", progress=0, message="Preparing download")
@@ -446,7 +300,7 @@ def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
                 progress=100,
                 message="Download complete",
                 filename=public_path.name,
-                download_url=f"/downloads/{quote(public_path.name)}",
+                download_url=f"/downloads/{public_path.name}",
             )
         else:
             set_job(job_id, status="complete", progress=100, message="Download complete")
@@ -463,24 +317,6 @@ class AppHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/":
             self.path = "/static/index.html"
             return SimpleHTTPRequestHandler.do_GET(self)
-        if parsed.path == "/api/runtime":
-            return json_response(self, {"is_vercel": IS_VERCEL})
-        if parsed.path == "/api/direct-download":
-            params = parse_qs(parsed.query)
-            payload = {key: values[0] for key, values in params.items() if values}
-            response_payload, status = direct_download_payload(payload)
-            if status != 200:
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                body = mobile_fallback_html(payload.get("url", ""), response_payload.get("error", "Download failed"))
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self.send_response(HTTPStatus.FOUND)
-            self.send_header("Location", response_payload["url"])
-            self.end_headers()
-            return
         if parsed.path.startswith("/static/"):
             return SimpleHTTPRequestHandler.do_GET(self)
         if parsed.path.startswith("/downloads/"):
@@ -540,19 +376,6 @@ def wsgi_json(start_response: Any, payload: Any, status: int = 200) -> list[byte
     return wsgi_response(start_response, body, status, [("Content-Type", "application/json; charset=utf-8")])
 
 
-def wsgi_text(start_response: Any, text: str, status: int = 200) -> list[bytes]:
-    return wsgi_response(start_response, text.encode("utf-8"), status, [("Content-Type", "text/plain; charset=utf-8")])
-
-
-def wsgi_redirect(start_response: Any, location: str) -> list[bytes]:
-    start_response("302 Found", [("Location", location), ("Content-Length", "0")])
-    return [b""]
-
-
-def wsgi_html(start_response: Any, payload: bytes, status: int = 200) -> list[bytes]:
-    return wsgi_response(start_response, payload, status, [("Content-Type", "text/html; charset=utf-8")])
-
-
 def serve_wsgi_file(start_response: Any, path: Path, as_attachment: bool = False) -> list[bytes]:
     if not path.exists() or not path.is_file():
         return wsgi_json(start_response, {"error": "Not found"}, 404)
@@ -571,18 +394,6 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
         if method == "GET":
             if path == "/":
                 return serve_wsgi_file(start_response, STATIC_DIR / "index.html")
-            if path == "/api/runtime":
-                return wsgi_json(start_response, {"is_vercel": IS_VERCEL})
-            if path == "/api/direct-download":
-                params = parse_qs(environ.get("QUERY_STRING", ""))
-                payload = {key: values[0] for key, values in params.items() if values}
-                response_payload, status = direct_download_payload(payload)
-                if status != 200:
-                    return wsgi_html(
-                        start_response,
-                        mobile_fallback_html(payload.get("url", ""), response_payload.get("error", "Download failed")),
-                    )
-                return wsgi_redirect(start_response, response_payload["url"])
             if path.startswith("/static/"):
                 requested = unquote(path.removeprefix("/static/"))
                 if "/" in requested or "\\" in requested:

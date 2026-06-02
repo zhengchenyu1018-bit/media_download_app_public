@@ -13,15 +13,12 @@ const statusText = document.querySelector("#statusText");
 const progressText = document.querySelector("#progressText");
 const meterFill = document.querySelector("#meterFill");
 const fileLink = document.querySelector("#fileLink");
-const runtimeNote = document.querySelector("#runtimeNote");
 const publerButton = document.querySelector("#publerButton");
 const publerStatus = document.querySelector("#publerStatus");
 
 const PUBLER_URL = "https://publer.com/tools/youtube-video-downloader";
-const LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
 
 let pollTimer = null;
-let isHostedRuntime = !LOCAL_HOSTS.includes(window.location.hostname);
 
 function setStatus(message, progress = null) {
   statusText.textContent = message;
@@ -73,37 +70,6 @@ function updateDownloadLabel() {
 qualitySelect.addEventListener("change", updateDownloadLabel);
 updateDownloadLabel();
 
-function applyHostedMode() {
-  isHostedRuntime = true;
-  qualitySelect.value = "compatible";
-  qualitySelect.disabled = true;
-  updateDownloadLabel();
-  browserSelect.value = "none";
-  browserSelect.disabled = true;
-  previewButton.classList.add("hidden");
-  runtimeNote.textContent = "iPhone hosted mode supports public Compatible MP4. If YouTube blocks Vercel, use the Publer fallback page.";
-}
-
-async function loadRuntime() {
-  if (isHostedRuntime) {
-    applyHostedMode();
-  }
-
-  try {
-    const response = await fetch("/api/runtime");
-    const runtime = await response.json();
-    if (runtime.is_vercel) {
-      applyHostedMode();
-    }
-  } catch {
-    if (!isHostedRuntime) {
-      runtimeNote.textContent = "";
-    }
-  }
-}
-
-loadRuntime();
-
 async function copyUrlToClipboard(url) {
   if (!url) return false;
   try {
@@ -125,15 +91,13 @@ pasteButton.addEventListener("click", async () => {
 
 publerButton.addEventListener("click", async () => {
   const url = urlInput.value.trim();
-  const publerWindow = window.open(PUBLER_URL, "_blank", "noopener");
   const copied = await copyUrlToClipboard(url);
+  window.open(PUBLER_URL, "_blank", "noopener");
 
   if (!url) {
     publerStatus.textContent = "Publer opened.";
   } else if (copied) {
     publerStatus.textContent = "URL copied. Paste it into Publer.";
-  } else if (!publerWindow) {
-    publerStatus.textContent = "Open Publer below, then paste the URL manually.";
   } else {
     publerStatus.textContent = "Publer opened. Copy the URL manually if needed.";
   }
@@ -179,17 +143,6 @@ form.addEventListener("submit", async (event) => {
   setStatus("Starting download", 0);
   fileLink.classList.add("hidden");
 
-  if (isHostedRuntime) {
-    const directUrl = `/api/direct-download?url=${encodeURIComponent(url)}&quality=compatible`;
-    const opened = window.open(directUrl, "_blank", "noopener");
-    if (!opened) {
-      window.location.href = directUrl;
-    }
-    setStatus("Opening mobile download", 100);
-    setBusy(false);
-    return;
-  }
-
   try {
     const { job_id: jobId, job } = await postJson("/api/download", {
       url,
@@ -220,7 +173,6 @@ function renderJob(job) {
     if (job.download_url) {
       fileLink.href = job.download_url;
       fileLink.download = job.filename || "";
-      fileLink.textContent = "Open downloaded file";
       fileLink.classList.remove("hidden");
     }
   }
