@@ -20,6 +20,7 @@ const publerStatus = document.querySelector("#publerStatus");
 const PUBLER_URL = "https://publer.com/tools/youtube-video-downloader";
 
 let pollTimer = null;
+let isHostedRuntime = false;
 
 function setStatus(message, progress = null) {
   statusText.textContent = message;
@@ -76,9 +77,13 @@ async function loadRuntime() {
     const response = await fetch("/api/runtime");
     const runtime = await response.json();
     if (runtime.is_vercel) {
+      isHostedRuntime = true;
+      qualitySelect.value = "compatible";
+      qualitySelect.disabled = true;
+      updateDownloadLabel();
       browserSelect.value = "none";
       browserSelect.disabled = true;
-      runtimeNote.textContent = "Hosted version cannot use browser cookies from your phone. Public videos only.";
+      runtimeNote.textContent = "iPhone hosted mode supports public Compatible MP4 only. Sign-in videos need the local app.";
     }
   } catch {
     runtimeNote.textContent = "";
@@ -161,6 +166,17 @@ form.addEventListener("submit", async (event) => {
   setBusy(true);
   setStatus("Starting download", 0);
   fileLink.classList.add("hidden");
+
+  if (isHostedRuntime) {
+    const directUrl = `/api/direct-download?url=${encodeURIComponent(url)}&quality=compatible`;
+    const opened = window.open(directUrl, "_blank", "noopener");
+    if (!opened) {
+      window.location.href = directUrl;
+    }
+    setStatus("Opening mobile download", 100);
+    setBusy(false);
+    return;
+  }
 
   try {
     const { job_id: jobId, job } = await postJson("/api/download", {

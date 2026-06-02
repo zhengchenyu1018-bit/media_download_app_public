@@ -32,5 +32,6 @@ The project includes a Vercel-compatible WSGI `app` exported from `api/index.py`
 Notes:
 
 - Browser cookie downloads only work when running locally, because Vercel cannot read cookies from your personal browser.
-- Vercel serverless storage is temporary. For production use with larger downloads, add persistent storage such as Vercel Blob or another object store.
-- `Compatible MP4` is the safest YouTube option because it avoids some `ffmpeg` merge requirements.
+- Hosted iPhone/Chrome downloads use a direct public MP4 redirect to avoid Vercel's temporary storage.
+- Sign-in, private, age-restricted, or region-blocked videos need the local computer app with browser-cookie support.
+- `Compatible MP4` is the safest hosted option because it avoids some `ffmpeg` merge requirements.
