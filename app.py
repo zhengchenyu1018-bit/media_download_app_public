@@ -8,6 +8,7 @@ import re
 import secrets
 import threading
 import uuid
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,9 +31,11 @@ AUTH_USERNAME = os.environ.get("APP_USERNAME", "").strip()
 AUTH_PASSWORD = os.environ.get("APP_PASSWORD", "")
 BROWSER_COOKIE_SOURCES = {"none", "safari", "chrome", "firefox", "edge", "brave", "chromium"}
 DOWNLOAD_QUALITIES = {"compatible", "hd", "720", "480", "360", "audio"}
+HISTORY_LIMIT = 5
 
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
+HISTORY_LOCK = threading.Lock()
 
 
 def api_dependency_error() -> Optional[tuple[dict[str, Any], int]]:
@@ -109,6 +112,76 @@ def public_info(info: dict[str, Any]) -> dict[str, Any]:
 def clean_filename(name: str) -> str:
     cleaned = re.sub(r"[^\w.\- ()\[\]]+", "_", name).strip(" ._")
     return cleaned[:140] or "video"
+
+
+def history_path() -> Path:
+    return DOWNLOAD_DIR / "download-history.json"
+
+
+def read_history_unlocked() -> list[dict[str, Any]]:
+    path = history_path()
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict)][:HISTORY_LIMIT]
+
+
+def write_history_unlocked(items: list[dict[str, Any]]) -> None:
+    DOWNLOAD_DIR.mkdir(exist_ok=True)
+    path = history_path()
+    tmp_path = path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(items[:HISTORY_LIMIT], indent=2), encoding="utf-8")
+    tmp_path.replace(path)
+
+
+def history_record_from_file(path: Path) -> dict[str, Any]:
+    downloaded_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    return {
+        "id": path.name,
+        "title": path.stem,
+        "filename": path.name,
+        "download_url": f"/downloads/{path.name}",
+        "downloaded_at": downloaded_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
+    }
+
+
+def download_history() -> list[dict[str, Any]]:
+    with HISTORY_LOCK:
+        history = read_history_unlocked()
+        names = {item.get("filename") for item in history}
+        ignored = {history_path().name, history_path().with_suffix(".tmp").name}
+        files = sorted(
+            (
+                path
+                for path in DOWNLOAD_DIR.glob("*")
+                if path.is_file() and path.name not in ignored and path.name not in names
+            ),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        return [*history, *(history_record_from_file(path) for path in files)][:HISTORY_LIMIT]
+
+
+
+def add_download_history(info: dict[str, Any], file_path: Path, url: str, quality: str) -> None:
+    title = info.get("title") or file_path.stem
+    record = {
+        "id": uuid.uuid4().hex,
+        "title": title,
+        "filename": file_path.name,
+        "download_url": f"/downloads/{file_path.name}",
+        "source_url": info.get("webpage_url") or url,
+        "quality": quality,
+        "downloaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+    }
+    with HISTORY_LOCK:
+        existing = [item for item in read_history_unlocked() if item.get("filename") != file_path.name]
+        write_history_unlocked([record, *existing])
 
 
 def friendly_error(error: Exception, url: str = "", quality: str = "compatible") -> str:
@@ -332,6 +405,7 @@ def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
                 filename=public_path.name,
                 download_url=f"/downloads/{public_path.name}",
             )
+            add_download_history(info or {}, public_path, url, quality)
         else:
             set_job(job_id, status="complete", progress=100, message="Download complete")
     except Exception as exc:  # noqa: BLE001 - show a useful app-level error to the UI
@@ -384,6 +458,8 @@ class AppHandler(SimpleHTTPRequestHandler):
             if not job:
                 return json_response(self, {"error": "Job not found"}, 404)
             return json_response(self, job)
+        if parsed.path == "/api/history":
+            return json_response(self, {"history": download_history()})
         return self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
@@ -466,6 +542,8 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
                 if not job:
                     return wsgi_json(start_response, {"error": "Job not found"}, 404)
                 return wsgi_json(start_response, job)
+            if path == "/api/history":
+                return wsgi_json(start_response, {"history": download_history()})
             return wsgi_json(start_response, {"error": "Not found"}, 404)
 
         if method == "POST":

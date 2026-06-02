@@ -13,6 +13,8 @@ const statusText = document.querySelector("#statusText");
 const progressText = document.querySelector("#progressText");
 const meterFill = document.querySelector("#meterFill");
 const fileLink = document.querySelector("#fileLink");
+const historyList = document.querySelector("#historyList");
+const historyEmpty = document.querySelector("#historyEmpty");
 
 let pollTimer = null;
 
@@ -46,6 +48,18 @@ function formatDuration(seconds) {
   return `${mins}:${secs}`;
 }
 
+function formatHistoryDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
 async function postJson(path, data) {
   const response = await fetch(path, {
     method: "POST",
@@ -74,6 +88,44 @@ pasteButton.addEventListener("click", async () => {
     setStatus("Clipboard access was blocked by the browser");
   }
 });
+
+function renderHistory(items) {
+  const history = Array.isArray(items) ? items.slice(0, 5) : [];
+  historyList.textContent = "";
+  historyList.hidden = history.length === 0;
+  historyEmpty.hidden = history.length > 0;
+
+  history.forEach((item) => {
+    const row = document.createElement("li");
+    const link = document.createElement("a");
+    const meta = document.createElement("span");
+    const title = item.title || item.filename || "Downloaded video";
+    const details = [item.filename, formatHistoryDate(item.downloaded_at)].filter(Boolean).join(" · ");
+
+    link.href = item.download_url || "#";
+    link.textContent = title;
+    if (item.filename) {
+      link.download = item.filename;
+    }
+    meta.textContent = details;
+
+    row.append(link, meta);
+    historyList.append(row);
+  });
+}
+
+async function loadHistory() {
+  try {
+    const response = await fetch("/api/history");
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload.error || "Could not load history.");
+    }
+    renderHistory(payload.history);
+  } catch {
+    renderHistory([]);
+  }
+}
 
 previewButton.addEventListener("click", async () => {
   const url = urlInput.value.trim();
@@ -147,6 +199,7 @@ function renderJob(job) {
       fileLink.download = job.filename || "";
       fileLink.classList.remove("hidden");
     }
+    loadHistory();
   }
 
   if (job.status === "error") {
@@ -170,3 +223,5 @@ async function pollJob(jobId) {
     setBusy(false);
   }
 }
+
+loadHistory();
