@@ -10,7 +10,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 try:
     import yt_dlp
@@ -300,7 +300,7 @@ def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
                 progress=100,
                 message="Download complete",
                 filename=public_path.name,
-                download_url=f"/downloads/{public_path.name}",
+                download_url=f"/downloads/{quote(public_path.name)}",
             )
         else:
             set_job(job_id, status="complete", progress=100, message="Download complete")

@@ -91,13 +91,15 @@ pasteButton.addEventListener("click", async () => {
 
 publerButton.addEventListener("click", async () => {
   const url = urlInput.value.trim();
+  const publerWindow = window.open(PUBLER_URL, "_blank", "noopener");
   const copied = await copyUrlToClipboard(url);
-  window.open(PUBLER_URL, "_blank", "noopener");
 
   if (!url) {
     publerStatus.textContent = "Publer opened.";
   } else if (copied) {
     publerStatus.textContent = "URL copied. Paste it into Publer.";
+  } else if (!publerWindow) {
+    publerStatus.textContent = "Open Publer below, then paste the URL manually.";
   } else {
     publerStatus.textContent = "Publer opened. Copy the URL manually if needed.";
   }
@@ -173,6 +175,7 @@ function renderJob(job) {
     if (job.download_url) {
       fileLink.href = job.download_url;
       fileLink.download = job.filename || "";
+      fileLink.textContent = "Open downloaded file";
       fileLink.classList.remove("hidden");
     }
   }
