@@ -18,9 +18,10 @@ const publerButton = document.querySelector("#publerButton");
 const publerStatus = document.querySelector("#publerStatus");
 
 const PUBLER_URL = "https://publer.com/tools/youtube-video-downloader";
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
 
 let pollTimer = null;
-let isHostedRuntime = false;
+let isHostedRuntime = !LOCAL_HOSTS.includes(window.location.hostname);
 
 function setStatus(message, progress = null) {
   statusText.textContent = message;
@@ -72,21 +73,32 @@ function updateDownloadLabel() {
 qualitySelect.addEventListener("change", updateDownloadLabel);
 updateDownloadLabel();
 
+function applyHostedMode() {
+  isHostedRuntime = true;
+  qualitySelect.value = "compatible";
+  qualitySelect.disabled = true;
+  updateDownloadLabel();
+  browserSelect.value = "none";
+  browserSelect.disabled = true;
+  previewButton.classList.add("hidden");
+  runtimeNote.textContent = "iPhone hosted mode supports public Compatible MP4. If YouTube blocks Vercel, use the Publer fallback page.";
+}
+
 async function loadRuntime() {
+  if (isHostedRuntime) {
+    applyHostedMode();
+  }
+
   try {
     const response = await fetch("/api/runtime");
     const runtime = await response.json();
     if (runtime.is_vercel) {
-      isHostedRuntime = true;
-      qualitySelect.value = "compatible";
-      qualitySelect.disabled = true;
-      updateDownloadLabel();
-      browserSelect.value = "none";
-      browserSelect.disabled = true;
-      runtimeNote.textContent = "iPhone hosted mode supports public Compatible MP4 only. Sign-in videos need the local app.";
+      applyHostedMode();
     }
   } catch {
-    runtimeNote.textContent = "";
+    if (!isHostedRuntime) {
+      runtimeNote.textContent = "";
+    }
   }
 }
 

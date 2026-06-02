@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from html import escape
 import json
 import mimetypes
 import os
@@ -294,6 +295,92 @@ def direct_download_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], in
         return {"error": friendly_error(exc, url, quality)}, 400
 
 
+def mobile_fallback_html(source_url: str, error: str) -> bytes:
+    safe_url = escape(source_url)
+    safe_error = escape(error)
+    publer_url = "https://publer.com/tools/youtube-video-downloader"
+    return f"""<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Download fallback</title>
+    <style>
+      * {{ box-sizing: border-box; }}
+      body {{
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 22px;
+        background: #f3f5ef;
+        color: #1c2220;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }}
+      main {{
+        width: min(620px, 100%);
+        background: #fffdfa;
+        border: 1px solid #d9ddd3;
+        border-radius: 8px;
+        padding: 24px;
+        box-shadow: 0 20px 60px rgba(28, 34, 32, 0.12);
+      }}
+      h1 {{ margin: 0 0 12px; font-size: 2rem; line-height: 1; }}
+      p {{ color: #66716b; line-height: 1.45; }}
+      textarea {{
+        width: 100%;
+        min-height: 96px;
+        border: 1px solid #d9ddd3;
+        border-radius: 8px;
+        padding: 12px;
+        font: inherit;
+      }}
+      .actions {{ display: grid; gap: 10px; margin-top: 14px; }}
+      button, a {{
+        min-height: 48px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: 8px;
+        padding: 0 16px;
+        font: inherit;
+        font-weight: 800;
+        text-decoration: none;
+      }}
+      button {{ color: #ffffff; background: #186b65; }}
+      a {{ color: #1c2220; background: #e8ece2; }}
+      .error {{ color: #9a4b2f; font-weight: 700; }}
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>YouTube blocked the hosted downloader.</h1>
+      <p class="error">{safe_error}</p>
+      <p>On iPhone Chrome, use the external Publer downloader when YouTube asks the Vercel server to sign in.</p>
+      <textarea id="videoUrl" readonly>{safe_url}</textarea>
+      <div class="actions">
+        <button id="copyButton" type="button">Copy Video URL</button>
+        <a href="{publer_url}" target="_blank" rel="noopener">Open Publer Downloader</a>
+      </div>
+    </main>
+    <script>
+      document.getElementById("copyButton").addEventListener("click", async () => {{
+        const input = document.getElementById("videoUrl");
+        try {{
+          await navigator.clipboard.writeText(input.value);
+          document.getElementById("copyButton").textContent = "Copied";
+        }} catch {{
+          input.focus();
+          input.select();
+          document.getElementById("copyButton").textContent = "Select and Copy";
+        }}
+      }});
+    </script>
+  </body>
+</html>""".encode("utf-8")
+
+
 def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
     DOWNLOAD_DIR.mkdir(exist_ok=True)
     set_job(job_id, status="starting", progress=0, message="Preparing download")
@@ -383,9 +470,9 @@ class AppHandler(SimpleHTTPRequestHandler):
             payload = {key: values[0] for key, values in params.items() if values}
             response_payload, status = direct_download_payload(payload)
             if status != 200:
-                self.send_response(status)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                body = response_payload.get("error", "Download failed").encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                body = mobile_fallback_html(payload.get("url", ""), response_payload.get("error", "Download failed"))
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -462,6 +549,10 @@ def wsgi_redirect(start_response: Any, location: str) -> list[bytes]:
     return [b""]
 
 
+def wsgi_html(start_response: Any, payload: bytes, status: int = 200) -> list[bytes]:
+    return wsgi_response(start_response, payload, status, [("Content-Type", "text/html; charset=utf-8")])
+
+
 def serve_wsgi_file(start_response: Any, path: Path, as_attachment: bool = False) -> list[bytes]:
     if not path.exists() or not path.is_file():
         return wsgi_json(start_response, {"error": "Not found"}, 404)
@@ -487,7 +578,10 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
                 payload = {key: values[0] for key, values in params.items() if values}
                 response_payload, status = direct_download_payload(payload)
                 if status != 200:
-                    return wsgi_text(start_response, response_payload.get("error", "Download failed"), status)
+                    return wsgi_html(
+                        start_response,
+                        mobile_fallback_html(payload.get("url", ""), response_payload.get("error", "Download failed")),
+                    )
                 return wsgi_redirect(start_response, response_payload["url"])
             if path.startswith("/static/"):
                 requested = unquote(path.removeprefix("/static/"))
