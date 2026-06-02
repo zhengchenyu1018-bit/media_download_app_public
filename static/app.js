@@ -13,6 +13,7 @@ const statusText = document.querySelector("#statusText");
 const progressText = document.querySelector("#progressText");
 const meterFill = document.querySelector("#meterFill");
 const fileLink = document.querySelector("#fileLink");
+const runtimeNote = document.querySelector("#runtimeNote");
 const publerButton = document.querySelector("#publerButton");
 const publerStatus = document.querySelector("#publerStatus");
 
@@ -69,6 +70,22 @@ function updateDownloadLabel() {
 
 qualitySelect.addEventListener("change", updateDownloadLabel);
 updateDownloadLabel();
+
+async function loadRuntime() {
+  try {
+    const response = await fetch("/api/runtime");
+    const runtime = await response.json();
+    if (runtime.is_vercel) {
+      browserSelect.value = "none";
+      browserSelect.disabled = true;
+      runtimeNote.textContent = "Hosted version cannot use browser cookies from your phone. Public videos only.";
+    }
+  } catch {
+    runtimeNote.textContent = "";
+  }
+}
+
+loadRuntime();
 
 async function copyUrlToClipboard(url) {
   if (!url) return false;

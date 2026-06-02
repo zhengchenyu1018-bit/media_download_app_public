@@ -240,6 +240,13 @@ button:disabled {
   font-size: 0.93rem;
 }
 
+.runtime-note {
+  margin: -6px 0 0;
+  color: var(--warm);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
 .publer-panel {
   margin-top: 28px;
   padding-top: 22px;

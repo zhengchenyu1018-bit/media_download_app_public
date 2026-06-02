@@ -83,8 +83,16 @@ def clean_filename(name: str) -> str:
 
 def friendly_error(error: Exception, url: str = "", quality: str = "compatible") -> str:
     message = str(error)
+    lowered = message.lower()
     if "HTTP Error 403" in message or "Forbidden" in message:
         if is_youtube_url(url):
+            if IS_VERCEL:
+                return (
+                    "YouTube refused this media request. The hosted Vercel app cannot use "
+                    "cookies from Chrome on your iPhone, so sign-in, private, age-restricted, "
+                    "or region-blocked videos may not download. Try a public video with "
+                    "Compatible MP4, or run the app locally on your computer for browser-cookie support."
+                )
             if quality != "compatible":
                 return (
                     "YouTube refused this media request with HTTP 403. "
@@ -103,7 +111,19 @@ def friendly_error(error: Exception, url: str = "", quality: str = "compatible")
             "the cookies menu and try again. Also make sure the video is public "
             "or that you have permission to download it."
         )
-    if "Sign in" in message or "login" in message.lower():
+    if (
+        "sign in" in lowered
+        or "sign-in" in lowered
+        or "login" in lowered
+        or "private video" in lowered
+        or "confirm your age" in lowered
+    ):
+        if IS_VERCEL:
+            return (
+                "This video appears to require sign-in. The hosted Vercel app cannot use "
+                "cookies from Chrome on your iPhone. Try a public video, or run the app "
+                "locally on your computer if you need browser-cookie support."
+            )
         return "This video appears to require sign-in. Choose your browser in the cookies menu and try again."
     return message
 
@@ -317,6 +337,8 @@ class AppHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/":
             self.path = "/static/index.html"
             return SimpleHTTPRequestHandler.do_GET(self)
+        if parsed.path == "/api/runtime":
+            return json_response(self, {"is_vercel": IS_VERCEL})
         if parsed.path.startswith("/static/"):
             return SimpleHTTPRequestHandler.do_GET(self)
         if parsed.path.startswith("/downloads/"):
@@ -394,6 +416,8 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
         if method == "GET":
             if path == "/":
                 return serve_wsgi_file(start_response, STATIC_DIR / "index.html")
+            if path == "/api/runtime":
+                return wsgi_json(start_response, {"is_vercel": IS_VERCEL})
             if path.startswith("/static/"):
                 requested = unquote(path.removeprefix("/static/"))
                 if "/" in requested or "\\" in requested:
