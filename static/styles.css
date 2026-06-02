@@ -240,60 +240,6 @@ button:disabled {
   font-size: 0.93rem;
 }
 
-.publer-panel {
-  margin-top: 28px;
-  padding-top: 22px;
-  border-top: 1px solid var(--line);
-  display: grid;
-  gap: 12px;
-}
-
-.panel-kicker {
-  margin: 0 0 6px;
-  color: var(--warm);
-  font-size: 0.82rem;
-  font-weight: 800;
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
-
-h2 {
-  margin: 0;
-  font-size: clamp(1.35rem, 4vw, 2.2rem);
-  letter-spacing: 0;
-}
-
-.publer-copy,
-.publer-status {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.94rem;
-}
-
-.publer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-}
-
-.publer-actions a {
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  padding: 0 18px;
-  color: var(--ink);
-  background: #e8ece2;
-  font-weight: 800;
-  text-decoration: none;
-}
-
-.publer-actions a:hover {
-  background: #dfe5d7;
-}
-
 .hidden {
   display: none;
 }
@@ -310,9 +256,7 @@ h2 {
   }
 
   .actions button,
-  #pasteButton,
-  .publer-actions button,
-  .publer-actions a {
+  #pasteButton {
     width: 100%;
   }
 

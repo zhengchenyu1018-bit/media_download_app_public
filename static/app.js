@@ -13,10 +13,6 @@ const statusText = document.querySelector("#statusText");
 const progressText = document.querySelector("#progressText");
 const meterFill = document.querySelector("#meterFill");
 const fileLink = document.querySelector("#fileLink");
-const publerButton = document.querySelector("#publerButton");
-const publerStatus = document.querySelector("#publerStatus");
-
-const PUBLER_URL = "https://publer.com/tools/youtube-video-downloader";
 
 let pollTimer = null;
 
@@ -70,36 +66,12 @@ function updateDownloadLabel() {
 qualitySelect.addEventListener("change", updateDownloadLabel);
 updateDownloadLabel();
 
-async function copyUrlToClipboard(url) {
-  if (!url) return false;
-  try {
-    await navigator.clipboard.writeText(url);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 pasteButton.addEventListener("click", async () => {
   try {
     urlInput.value = await navigator.clipboard.readText();
     urlInput.focus();
   } catch {
     setStatus("Clipboard access was blocked by the browser");
-  }
-});
-
-publerButton.addEventListener("click", async () => {
-  const url = urlInput.value.trim();
-  const copied = await copyUrlToClipboard(url);
-  window.open(PUBLER_URL, "_blank", "noopener");
-
-  if (!url) {
-    publerStatus.textContent = "Publer opened.";
-  } else if (copied) {
-    publerStatus.textContent = "URL copied. Paste it into Publer.";
-  } else {
-    publerStatus.textContent = "Publer opened. Copy the URL manually if needed.";
   }
 });
 
