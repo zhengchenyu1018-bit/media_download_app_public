@@ -3,15 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Video Download App</title>
+    <title>Download Web Videos</title>
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
     <main class="shell">
-      <section class="workspace" aria-label="Video downloader">
+      <section class="workspace" aria-label="Web video downloader">
         <div class="intro">
           <p class="eyebrow">Local downloader</p>
-          <h1>Download YouTube videos.</h1>
+          <h1>Download Web Videos</h1>
         </div>
 
         <form class="download-form" id="downloadForm">
@@ -54,6 +54,38 @@
           </div>
         </form>
 
+        <section class="tool-section" aria-label="Image downloader">
+          <div class="section-heading">
+            <p class="eyebrow">Image downloader</p>
+            <h2>Download images from shared links</h2>
+          </div>
+
+          <form class="download-form" id="imageForm">
+            <label for="imageUrl">Image or post URL</label>
+            <div class="url-row">
+              <input id="imageUrl" name="imageUrl" type="url" placeholder="https://linkedin.com/... or https://x.com/..." autocomplete="off" required />
+              <button type="button" id="imagePasteButton" title="Paste from clipboard">Paste</button>
+            </div>
+
+            <div class="actions">
+              <button type="submit" id="imageDownloadButton">Download Image</button>
+            </div>
+          </form>
+
+          <article class="image-preview hidden" id="imagePreview" aria-live="polite">
+            <img id="imagePreviewImg" alt="Image preview" referrerpolicy="no-referrer" />
+            <div>
+              <p id="imagePreviewTitle"></p>
+              <span id="imagePreviewMeta"></span>
+            </div>
+          </article>
+
+          <div class="image-status-row" aria-live="polite">
+            <span id="imageStatusText">Ready</span>
+            <a class="download-link hidden" id="imageFileLink" href="#">Open saved image</a>
+          </div>
+        </section>
+
         <article class="preview hidden" id="preview" aria-live="polite">
           <img id="thumbnail" alt="" />
           <div>
@@ -82,7 +114,7 @@
           <p class="history-empty" id="historyEmpty">No downloads yet.</p>
         </section>
 
-        <p class="note">For YouTube 403 or sign-in errors, use Compatible MP4 and choose the browser where you are already logged in. Only download videos you own, have permission to download, or are allowed to download.</p>
+        <p class="note">For YouTube or LinkedIn sign-in errors, choose the browser where you are already logged in. Only download videos or images you own, have permission to download, or are allowed to download.</p>
       </section>
     </main>
     <script src="/static/app.js"></script>

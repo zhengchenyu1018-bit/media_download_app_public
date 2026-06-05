@@ -153,13 +153,15 @@ button:disabled {
 }
 
 #pasteButton,
-#previewButton {
+#previewButton,
+#imagePasteButton {
   color: var(--ink);
   background: #e8ece2;
 }
 
 #pasteButton:hover,
-#previewButton:hover {
+#previewButton:hover,
+#imagePasteButton:hover {
   background: #dfe5d7;
 }
 
@@ -168,6 +170,61 @@ button:disabled {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.tool-section {
+  margin-top: 26px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+
+.section-heading {
+  margin-bottom: 16px;
+}
+
+.section-heading h2 {
+  margin: 0;
+  font-size: clamp(1.35rem, 4vw, 2.1rem);
+  letter-spacing: 0;
+}
+
+.image-status-row {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-weight: 800;
+}
+
+.image-preview {
+  display: grid;
+  grid-template-columns: minmax(120px, 220px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  margin-top: 18px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfaf6;
+}
+
+.image-preview img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #e8ece2;
+}
+
+#imagePreviewTitle {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+  font-weight: 900;
+}
+
+#imagePreviewMeta {
+  overflow-wrap: anywhere;
+  color: var(--muted);
 }
 
 .preview {
@@ -271,12 +328,48 @@ button:disabled {
 
 .history-list li {
   display: grid;
-  gap: 4px;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
   min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #fbfaf6;
+}
+
+.history-preview {
+  width: 74px;
+  height: 46px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #e8ece2;
+}
+
+.history-preview:empty::before {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  background:
+    linear-gradient(135deg, rgba(24, 107, 101, 0.18), transparent 62%),
+    #e8ece2;
+}
+
+.history-preview img,
+.history-preview video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.history-content {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
 }
 
 .history-list a {
@@ -313,6 +406,7 @@ button:disabled {
 @media (max-width: 620px) {
   .url-row,
   .select-grid,
+  .image-preview,
   .preview {
     grid-template-columns: 1fr;
   }
@@ -322,10 +416,21 @@ button:disabled {
   }
 
   .actions button,
-  #pasteButton {
+  #pasteButton,
+  #imagePasteButton {
     width: 100%;
   }
 
+  .history-list li {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+
+  .history-preview {
+    width: 64px;
+    height: 40px;
+  }
+
+  .image-preview img,
   .preview img {
     width: 100%;
   }

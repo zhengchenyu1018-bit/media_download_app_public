@@ -1,6 +1,6 @@
-# Video Download App
+# Download Web Videos
 
-A small local web app for downloading videos from a pasted URL using `yt-dlp`.
+A small local web app for downloading web videos and public shared-link images from a pasted URL.
 
 ## Setup
 

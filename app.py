@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import mimetypes
 import os
@@ -12,8 +13,10 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Optional
-from urllib.parse import unquote, urlparse
+from typing import Any, Iterable, Optional
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlparse
+from urllib.request import Request, urlopen
 
 try:
     import yt_dlp
@@ -27,15 +30,38 @@ IS_VERCEL = bool(os.environ.get("VERCEL"))
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/tmp/video-downloads" if IS_VERCEL else str(ROOT / "downloads")))
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8080"))
+APP_NAME = "Download Web Videos"
 AUTH_USERNAME = os.environ.get("APP_USERNAME", "").strip()
 AUTH_PASSWORD = os.environ.get("APP_PASSWORD", "")
 BROWSER_COOKIE_SOURCES = {"none", "safari", "chrome", "firefox", "edge", "brave", "chromium"}
 DOWNLOAD_QUALITIES = {"compatible", "hd", "720", "480", "360", "audio"}
 HISTORY_LIMIT = 5
+IMAGE_CONTENT_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tif",
+}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".webm"}
+IMAGE_META_KEYS = {
+    "og:image",
+    "og:image:url",
+    "og:image:secure_url",
+    "twitter:image",
+    "twitter:image:src",
+}
+MAX_PAGE_BYTES = 2_000_000
+MAX_IMAGE_BYTES = 50_000_000
+REQUEST_TIMEOUT = 20
 
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 HISTORY_LOCK = threading.Lock()
+COOKIE_LOCK = threading.Lock()
+COOKIE_HEADER_CACHE: dict[tuple[str, str], str] = {}
 
 
 def api_dependency_error() -> Optional[tuple[dict[str, Any], int]]:
@@ -91,7 +117,7 @@ def is_authorized(auth_header: Optional[str]) -> bool:
 def auth_headers() -> list[tuple[str, str]]:
     return [
         ("Content-Type", "text/plain; charset=utf-8"),
-        ("WWW-Authenticate", 'Basic realm="Video Download App", charset="UTF-8"'),
+        ("WWW-Authenticate", f'Basic realm="{APP_NAME}", charset="UTF-8"'),
     ]
 
 
@@ -114,8 +140,61 @@ def clean_filename(name: str) -> str:
     return cleaned[:140] or "video"
 
 
+def valid_http_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def validate_browser_source(browser: str) -> Optional[str]:
+    if browser not in BROWSER_COOKIE_SOURCES:
+        return "Unknown browser cookie source."
+    if IS_VERCEL and browser != "none":
+        return "Browser cookies are only available when the app runs on your computer."
+    if browser != "none" and yt_dlp is None:
+        return "yt-dlp is required to read browser cookies. Run .venv/bin/python -m pip install -r requirements.txt"
+    return None
+
+
 def history_path() -> Path:
     return DOWNLOAD_DIR / "download-history.json"
+
+
+def download_url(filename: str) -> str:
+    return f"/downloads/{quote(filename, safe='')}"
+
+
+def download_preview_url(filename: str) -> str:
+    return f"/api/download-preview?file={quote(filename, safe='')}"
+
+
+def file_preview_type(filename: str) -> Optional[str]:
+    suffix = Path(filename).suffix.lower()
+    if suffix in IMAGE_EXTENSIONS:
+        return "image"
+    if suffix in VIDEO_EXTENSIONS:
+        return "video"
+    return None
+
+
+def add_history_preview(record: dict[str, Any]) -> dict[str, Any]:
+    item = dict(record)
+    filename = str(item.get("filename") or "")
+    preview_type = str(item.get("preview_type") or "")
+    preview_url = str(item.get("preview_url") or "")
+    thumbnail = str(item.get("thumbnail") or item.get("thumbnail_url") or "")
+
+    if preview_type and preview_url:
+        return item
+    if thumbnail:
+        item["preview_type"] = "image"
+        item["preview_url"] = thumbnail
+        return item
+    if filename:
+        inferred_type = file_preview_type(filename)
+        if inferred_type:
+            item["preview_type"] = inferred_type
+            item["preview_url"] = download_preview_url(filename)
+    return item
 
 
 def read_history_unlocked() -> list[dict[str, Any]]:
@@ -141,18 +220,18 @@ def write_history_unlocked(items: list[dict[str, Any]]) -> None:
 
 def history_record_from_file(path: Path) -> dict[str, Any]:
     downloaded_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-    return {
+    return add_history_preview({
         "id": path.name,
         "title": path.stem,
         "filename": path.name,
-        "download_url": f"/downloads/{path.name}",
+        "download_url": download_url(path.name),
         "downloaded_at": downloaded_at.isoformat(timespec="seconds").replace("+00:00", "Z"),
-    }
+    })
 
 
 def download_history() -> list[dict[str, Any]]:
     with HISTORY_LOCK:
-        history = read_history_unlocked()
+        history = [add_history_preview(item) for item in read_history_unlocked()]
         names = {item.get("filename") for item in history}
         ignored = {history_path().name, history_path().with_suffix(".tmp").name}
         files = sorted(
@@ -174,14 +253,302 @@ def add_download_history(info: dict[str, Any], file_path: Path, url: str, qualit
         "id": uuid.uuid4().hex,
         "title": title,
         "filename": file_path.name,
-        "download_url": f"/downloads/{file_path.name}",
+        "download_url": download_url(file_path.name),
         "source_url": info.get("webpage_url") or url,
         "quality": quality,
         "downloaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
     }
+    if info.get("thumbnail"):
+        record["thumbnail"] = info["thumbnail"]
+    record = add_history_preview(record)
     with HISTORY_LOCK:
         existing = [item for item in read_history_unlocked() if item.get("filename") != file_path.name]
         write_history_unlocked([record, *existing])
+
+
+def browser_cookie_header(url: str, browser: str) -> str:
+    if browser == "none":
+        return ""
+    host = urlparse(url).netloc.lower()
+    key = (browser, host)
+    with COOKIE_LOCK:
+        if key in COOKIE_HEADER_CACHE:
+            return COOKIE_HEADER_CACHE[key]
+    try:
+        with yt_dlp.YoutubeDL(ydl_options(browser)) as ydl:
+            header = ydl.cookiejar.get_cookie_header(url) or ""
+    except Exception as exc:  # noqa: BLE001 - surface a concise app-level message
+        raise ValueError(f"Could not read cookies from {browser}. Make sure that browser is installed and you are logged in.") from exc
+    with COOKIE_LOCK:
+        COOKIE_HEADER_CACHE[key] = header
+    return header
+
+
+def fetch_url_bytes(url: str, max_bytes: int, browser: str = "none") -> tuple[bytes, str, str, str]:
+    headers = dict(ydl_options()["http_headers"])
+    cookie_header = browser_cookie_header(url, browser)
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    request = Request(url, headers=headers)
+    try:
+        with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError("The file is too large to download here.")
+            content_type = response.headers.get_content_type()
+            charset = response.headers.get_content_charset() or "utf-8"
+            return data, content_type, charset, response.geturl()
+    except HTTPError as exc:
+        raise ValueError(f"The site returned HTTP {exc.code} while reading the link.") from exc
+    except URLError as exc:
+        raise ValueError("Could not reach that link. Make sure it is public and starts with http or https.") from exc
+
+
+def parse_html_attrs(tag: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    attr_re = re.compile(r"""([^\s=/'">]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+    for match in attr_re.finditer(tag):
+        value = next(group for group in match.groups()[1:] if group is not None)
+        attrs[match.group(1).lower()] = html.unescape(value.strip())
+    return attrs
+
+
+def extract_page_title(markup: str) -> str:
+    match = re.search(r"<title[^>]*>(.*?)</title>", markup, flags=re.IGNORECASE | re.DOTALL)
+    if not match:
+        return "shared-image"
+    title = re.sub(r"\s+", " ", html.unescape(match.group(1))).strip()
+    return title or "shared-image"
+
+
+def unique_urls(urls: Iterable[str]) -> list[str]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for url in urls:
+        candidate = url.strip()
+        if candidate and candidate not in seen and valid_http_url(candidate):
+            unique.append(candidate)
+            seen.add(candidate)
+    return unique
+
+
+def decode_embedded_url(raw_url: str) -> str:
+    decoded = html.unescape(raw_url.strip())
+    if "\\" in decoded:
+        try:
+            decoded = json.loads(f'"{decoded}"')
+        except json.JSONDecodeError:
+            decoded = (
+                decoded.replace("\\/", "/")
+                .replace("\\u003a", ":")
+                .replace("\\u002f", "/")
+                .replace("\\u0026", "&")
+            )
+    return re.split(r"""["'<>\s]""", decoded.strip(), maxsplit=1)[0]
+
+
+def extract_x_image_urls(markup: str) -> list[str]:
+    media_url_pattern = re.compile(
+        r"https(?::|\\u003a)(?:(?:/|\\/|\\u002f){2})"
+        r"pbs\.twimg\.com(?:(?:/|\\/|\\u002f))media"
+        r"(?:(?:/|\\/|\\u002f))[^\"'<>\s]+",
+        flags=re.IGNORECASE,
+    )
+    return unique_urls(decode_embedded_url(match.group(0)) for match in media_url_pattern.finditer(markup))
+
+
+def is_linkedin_page(url: str) -> bool:
+    host = urlparse(url).netloc.lower()
+    return host.endswith("linkedin.com") or host.endswith(".linkedin.com")
+
+
+def is_linkedin_post_media_url(url: str) -> bool:
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    path = unquote(parsed.path).lower()
+    if "media.licdn.com" not in host:
+        return False
+    if any(hint in path for hint in ("profile-displayphoto", "profile-displaybackgroundimage", "company-logo")):
+        return False
+    return any(
+        hint in path
+        for hint in (
+            "feedshare",
+            "ugc-image",
+            "article-cover",
+            "document-cover",
+            "image-shrink",
+            "vector-shrink",
+            "share-image",
+        )
+    )
+
+
+def linkedin_requires_sign_in(markup: str) -> bool:
+    lowered = markup.lower()
+    return (
+        "sign in or join now to see" in lowered
+        or "content-unavailable" in lowered
+        or '"isaccessibleforfree":false' in lowered
+        or "&quot;isaccessibleforfree&quot;:false" in lowered
+    )
+
+
+def extract_linkedin_image_urls(markup: str, base_url: str) -> list[str]:
+    urls: list[str] = []
+    media_patterns = [
+        r"https://media\.licdn\.com/[^\"'<>\s\\]+",
+        r"https:\\/\\/media\.licdn\.com\\/[^\"'<>\s\\]+",
+    ]
+    for pattern in media_patterns:
+        urls.extend(decode_embedded_url(match.group(0)) for match in re.finditer(pattern, markup))
+
+    for match in re.finditer(r"<(?:img|source|meta)\b[^>]*>", markup, flags=re.IGNORECASE):
+        attrs = parse_html_attrs(match.group(0))
+        for attr in ("src", "content", "data-delayed-url", "data-src", "data-ghost-url"):
+            value = attrs.get(attr, "").strip()
+            if value:
+                urls.append(urljoin(base_url, value))
+
+    return unique_urls(url for url in urls if is_linkedin_post_media_url(url))
+
+
+def extract_meta_image_urls(markup: str, base_url: str) -> list[str]:
+    urls: list[str] = []
+    linkedin_urls = extract_linkedin_image_urls(markup, base_url) if is_linkedin_page(base_url) else []
+    if linkedin_urls:
+        return linkedin_urls
+
+    for match in re.finditer(r"<meta\b[^>]*>", markup, flags=re.IGNORECASE):
+        attrs = parse_html_attrs(match.group(0))
+        key = (attrs.get("property") or attrs.get("name") or attrs.get("itemprop") or "").lower()
+        content = attrs.get("content", "").strip()
+        if key in IMAGE_META_KEYS and content:
+            urls.append(urljoin(base_url, content))
+    if is_linkedin_page(base_url):
+        return unique_urls(url for url in urls if is_linkedin_post_media_url(url))
+    urls.extend(extract_x_image_urls(markup))
+    return unique_urls(urls)
+
+
+def image_extension(content_type: str, url: str) -> str:
+    suffix = Path(unquote(urlparse(url).path)).suffix.lower()
+    if suffix in set(IMAGE_CONTENT_TYPES.values()) | {".jpeg"}:
+        return ".jpg" if suffix == ".jpeg" else suffix
+    return IMAGE_CONTENT_TYPES.get(content_type.lower(), ".jpg")
+
+
+def unique_download_path(stem: str, extension: str) -> Path:
+    DOWNLOAD_DIR.mkdir(exist_ok=True)
+    base = clean_filename(stem)
+    candidate = DOWNLOAD_DIR / f"{base}{extension}"
+    if not candidate.exists():
+        return candidate
+    return DOWNLOAD_DIR / f"{base}-{uuid.uuid4().hex[:8]}{extension}"
+
+
+def save_image_download(data: bytes, image_url: str, content_type: str, title: str) -> dict[str, Any]:
+    if content_type.lower() not in IMAGE_CONTENT_TYPES:
+        raise ValueError("That link did not point to a supported image file.")
+    parsed_name = Path(unquote(urlparse(image_url).path)).stem
+    stem = parsed_name or title or "image"
+    path = unique_download_path(stem, image_extension(content_type, image_url))
+    path.write_bytes(data)
+    add_download_history({"title": title or path.stem, "webpage_url": image_url}, path, image_url, "image")
+    return {
+        "title": title or path.stem,
+        "filename": path.name,
+        "download_url": download_url(path.name),
+        "source_url": image_url,
+        "content_type": content_type,
+    }
+
+
+def image_preview_url(image_url: str, browser: str = "none") -> str:
+    params = {"url": image_url}
+    if browser != "none":
+        params["browser"] = browser
+    return f"/api/image-preview?{urlencode(params)}"
+
+
+def public_image_info(image_url: str, content_type: str, title: str, browser: str = "none") -> dict[str, Any]:
+    parsed_name = Path(unquote(urlparse(image_url).path)).stem
+    filename = f"{clean_filename(parsed_name or title or 'image')}{image_extension(content_type, image_url)}"
+    return {
+        "title": title or parsed_name or "shared-image",
+        "filename": filename,
+        "source_url": image_url,
+        "preview_url": image_preview_url(image_url, browser),
+        "content_type": content_type,
+    }
+
+
+def resolve_image(url: str, browser: str = "none") -> tuple[bytes, str, str, str]:
+    if not url:
+        raise ValueError("Paste an image or shared post link first.")
+    if not valid_http_url(url):
+        raise ValueError("Use a public link that starts with http or https.")
+
+    data, content_type, charset, final_url = fetch_url_bytes(url, MAX_IMAGE_BYTES, browser)
+    if content_type.lower() in IMAGE_CONTENT_TYPES:
+        title = Path(unquote(urlparse(final_url).path)).stem
+        return data, content_type, final_url, title
+
+    if content_type.lower() not in {"text/html", "application/xhtml+xml"}:
+        raise ValueError("That link did not contain a supported image.")
+
+    markup = data[:MAX_PAGE_BYTES].decode(charset, errors="replace")
+    title = extract_page_title(markup)
+    for image_url in extract_meta_image_urls(markup, final_url):
+        image_data, image_type, _, image_final_url = fetch_url_bytes(image_url, MAX_IMAGE_BYTES, browser)
+        if image_type.lower() in IMAGE_CONTENT_TYPES:
+            return image_data, image_type, image_final_url, title
+    if is_linkedin_page(final_url):
+        if browser == "none" and linkedin_requires_sign_in(markup):
+            raise ValueError(
+                "This LinkedIn post does not expose a public post image. "
+                "Choose the browser where you are logged into LinkedIn in the Cookies menu, then try again."
+            )
+        raise ValueError("I could not find a downloadable post image in that LinkedIn link.")
+    raise ValueError("I could not find a downloadable image in that shared link.")
+
+
+def image_info_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    url = str(payload.get("url", "")).strip()
+    browser = str(payload.get("browser", "none")).strip().lower()
+    browser_error = validate_browser_source(browser)
+    if browser_error:
+        return {"error": browser_error}, 400
+    try:
+        _, content_type, final_url, title = resolve_image(url, browser)
+        return {"image": public_image_info(final_url, content_type, title, browser)}, 200
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
+
+
+def image_download_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    url = str(payload.get("image_url") or payload.get("url") or "").strip()
+    title = str(payload.get("title") or "").strip()
+    browser = str(payload.get("browser", "none")).strip().lower()
+    browser_error = validate_browser_source(browser)
+    if browser_error:
+        return {"error": browser_error}, 400
+    try:
+        data, content_type, final_url, resolved_title = resolve_image(url, browser)
+        image = save_image_download(data, final_url, content_type, title or resolved_title)
+        return {"image": image}, 200
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
+
+
+def image_preview_bytes(url: str, browser: str = "none") -> tuple[bytes, str]:
+    browser_error = validate_browser_source(browser)
+    if browser_error:
+        raise ValueError(browser_error)
+    data, content_type, _, _ = resolve_image(url, browser)
+    if content_type.lower() not in IMAGE_CONTENT_TYPES:
+        raise ValueError("That link did not point to a supported image file.")
+    return data, content_type
 
 
 def friendly_error(error: Exception, url: str = "", quality: str = "compatible") -> str:
@@ -403,7 +770,7 @@ def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
                 progress=100,
                 message="Download complete",
                 filename=public_path.name,
-                download_url=f"/downloads/{public_path.name}",
+                download_url=download_url(public_path.name),
             )
             add_download_history(info or {}, public_path, url, quality)
         else:
@@ -460,6 +827,36 @@ class AppHandler(SimpleHTTPRequestHandler):
             return json_response(self, job)
         if parsed.path == "/api/history":
             return json_response(self, {"history": download_history()})
+        if parsed.path == "/api/download-preview":
+            requested = parse_qs(parsed.query).get("file", [""])[0]
+            if "/" in requested or "\\" in requested:
+                return self.send_error(HTTPStatus.BAD_REQUEST)
+            target = DOWNLOAD_DIR / requested
+            if not target.exists() or not target.is_file():
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(target.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with target.open("rb") as file:
+                self.copyfile(file, self.wfile)
+            return
+        if parsed.path == "/api/image-preview":
+            image_url = parse_qs(parsed.query).get("url", [""])[0]
+            browser = parse_qs(parsed.query).get("browser", ["none"])[0].strip().lower()
+            try:
+                data, content_type = image_preview_bytes(image_url, browser)
+            except ValueError as exc:
+                return json_response(self, {"error": str(exc)}, 400)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         return self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
@@ -476,6 +873,14 @@ class AppHandler(SimpleHTTPRequestHandler):
 
         if self.path == "/api/download":
             response_payload, status = start_download_payload(payload)
+            return json_response(self, response_payload, status)
+
+        if self.path == "/api/image-info":
+            response_payload, status = image_info_payload(payload)
+            return json_response(self, response_payload, status)
+
+        if self.path == "/api/image-download":
+            response_payload, status = image_download_payload(payload)
             return json_response(self, response_payload, status)
 
         return self.send_error(HTTPStatus.NOT_FOUND)
@@ -544,6 +949,25 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
                 return wsgi_json(start_response, job)
             if path == "/api/history":
                 return wsgi_json(start_response, {"history": download_history()})
+            if path == "/api/download-preview":
+                requested = parse_qs(environ.get("QUERY_STRING") or "").get("file", [""])[0]
+                if "/" in requested or "\\" in requested:
+                    return wsgi_json(start_response, {"error": "Bad request"}, 400)
+                return serve_wsgi_file(start_response, DOWNLOAD_DIR / requested)
+            if path == "/api/image-preview":
+                query = parse_qs(environ.get("QUERY_STRING") or "")
+                image_url = query.get("url", [""])[0]
+                browser = query.get("browser", ["none"])[0].strip().lower()
+                try:
+                    data, content_type = image_preview_bytes(image_url, browser)
+                except ValueError as exc:
+                    return wsgi_json(start_response, {"error": str(exc)}, 400)
+                return wsgi_response(
+                    start_response,
+                    data,
+                    200,
+                    [("Content-Type", content_type), ("Cache-Control", "no-store")],
+                )
             return wsgi_json(start_response, {"error": "Not found"}, 404)
 
         if method == "POST":
@@ -557,6 +981,12 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
                 return wsgi_json(start_response, response_payload, status)
             if path == "/api/download":
                 response_payload, status = start_download_payload(payload, inline=IS_VERCEL)
+                return wsgi_json(start_response, response_payload, status)
+            if path == "/api/image-info":
+                response_payload, status = image_info_payload(payload)
+                return wsgi_json(start_response, response_payload, status)
+            if path == "/api/image-download":
+                response_payload, status = image_download_payload(payload)
                 return wsgi_json(start_response, response_payload, status)
             return wsgi_json(start_response, {"error": "Not found"}, 404)
 
@@ -575,7 +1005,7 @@ def main() -> None:
     os.chdir(ROOT)
     DOWNLOAD_DIR.mkdir(exist_ok=True)
     server = ThreadingHTTPServer((HOST, PORT), AppHandler)
-    print(f"Video Download App running at http://{HOST}:{PORT}")
+    print(f"{APP_NAME} running at http://{HOST}:{PORT}")
     print("Press Ctrl+C to stop.")
     server.serve_forever()
 
