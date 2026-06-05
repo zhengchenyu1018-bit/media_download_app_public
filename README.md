@@ -1,4 +1,4 @@
-# Download Web Videos
+# Download Web Videos/Images
 
 A small local web app for downloading web videos and public shared-link images from a pasted URL.
 

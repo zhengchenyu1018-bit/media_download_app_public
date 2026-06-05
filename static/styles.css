@@ -328,19 +328,19 @@ button:disabled {
 
 .history-list li {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
   align-items: center;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 9px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #fbfaf6;
 }
 
 .history-preview {
-  width: 74px;
-  height: 46px;
+  width: 112px;
+  height: 70px;
   overflow: hidden;
   border-radius: 6px;
   background: #e8ece2;
@@ -368,14 +368,16 @@ button:disabled {
 
 .history-content {
   display: grid;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
 .history-list a {
   overflow-wrap: anywhere;
   color: var(--accent-strong);
+  font-size: 0.9rem;
   font-weight: 900;
+  line-height: 1.18;
   text-decoration: none;
 }
 
@@ -386,7 +388,8 @@ button:disabled {
 .history-list span {
   overflow-wrap: anywhere;
   color: var(--muted);
-  font-size: 0.88rem;
+  font-size: 0.78rem;
+  line-height: 1.25;
 }
 
 .history-empty {
@@ -422,12 +425,13 @@ button:disabled {
   }
 
   .history-list li {
-    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-columns: 92px minmax(0, 1fr);
+    gap: 10px;
   }
 
   .history-preview {
-    width: 64px;
-    height: 40px;
+    width: 92px;
+    height: 58px;
   }
 
   .image-preview img,
