@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import mimetypes
 import os
 import re
 import secrets
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -33,6 +36,29 @@ PORT = int(os.environ.get("PORT", "8080"))
 APP_NAME = "Download Web Videos/Images"
 AUTH_USERNAME = os.environ.get("APP_USERNAME", "").strip()
 AUTH_PASSWORD = os.environ.get("APP_PASSWORD", "")
+INVITE_CODE = os.environ.get("INVITE_CODE", "letmein2024").strip()
+
+
+def _resolve_cookies_file() -> str:
+    """Locate a Netscape cookies.txt for yt-dlp on servers without a browser.
+
+    Supports either COOKIES_FILE (a path, e.g. a mounted Secret Manager volume)
+    or YTDLP_COOKIES (the raw file contents, e.g. a secret exposed as an env var).
+    """
+    path = os.environ.get("COOKIES_FILE", "").strip()
+    if path and Path(path).is_file():
+        return path
+    content = os.environ.get("YTDLP_COOKIES", "")
+    if content.strip():
+        target = Path(tempfile.gettempdir()) / "yt-dlp-cookies.txt"
+        target.write_text(content, encoding="utf-8")
+        return str(target)
+    return ""
+
+
+COOKIES_FILE = _resolve_cookies_file()
+ACCESS_COOKIE = "access"
+ACCESS_MAX_AGE = 30 * 24 * 60 * 60  # 30 days
 BROWSER_COOKIE_SOURCES = {"none", "safari", "chrome", "firefox", "edge", "brave", "chromium"}
 DOWNLOAD_QUALITIES = {"compatible", "hd", "720", "480", "360", "audio"}
 HISTORY_LIMIT = 5
@@ -96,7 +122,7 @@ def read_wsgi_json(environ: dict[str, Any]) -> dict[str, Any]:
 
 
 def auth_enabled() -> bool:
-    return bool(AUTH_USERNAME and AUTH_PASSWORD)
+    return False
 
 
 def is_authorized(auth_header: Optional[str]) -> bool:
@@ -119,6 +145,106 @@ def auth_headers() -> list[tuple[str, str]]:
         ("Content-Type", "text/plain; charset=utf-8"),
         ("WWW-Authenticate", f'Basic realm="{APP_NAME}", charset="UTF-8"'),
     ]
+
+
+def invite_required() -> bool:
+    return bool(INVITE_CODE)
+
+
+def access_token() -> str:
+    return hashlib.sha256(f"invite:{INVITE_CODE}".encode("utf-8")).hexdigest()
+
+
+def cookie_has_access(cookie_header: Optional[str]) -> bool:
+    if not invite_required():
+        return True
+    if not cookie_header:
+        return False
+    try:
+        jar = SimpleCookie()
+        jar.load(cookie_header)
+    except Exception:  # noqa: BLE001
+        return False
+    morsel = jar.get(ACCESS_COOKIE)
+    if morsel is None:
+        return False
+    return secrets.compare_digest(morsel.value, access_token())
+
+
+def code_is_valid(code: Optional[str]) -> bool:
+    if not code:
+        return False
+    return secrets.compare_digest(code.strip(), INVITE_CODE)
+
+
+def access_cookie_header() -> str:
+    return (
+        f"{ACCESS_COOKIE}={access_token()}; Path=/; Max-Age={ACCESS_MAX_AGE}; "
+        "HttpOnly; SameSite=Lax"
+    )
+
+
+def gate_page() -> bytes:
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(APP_NAME)}</title>
+<style>
+  :root {{ color-scheme: light dark; }}
+  body {{
+    margin: 0; min-height: 100vh; display: flex; align-items: center;
+    justify-content: center; font-family: system-ui, -apple-system, sans-serif;
+    background: #0f172a; color: #e2e8f0;
+  }}
+  .card {{
+    background: #1e293b; padding: 2rem; border-radius: 16px; width: 320px;
+    box-shadow: 0 20px 50px rgba(0,0,0,.4); text-align: center;
+  }}
+  h1 {{ font-size: 1.15rem; margin: 0 0 .35rem; }}
+  p {{ font-size: .85rem; color: #94a3b8; margin: 0 0 1.25rem; }}
+  input {{
+    width: 100%; box-sizing: border-box; padding: .7rem .8rem; border-radius: 10px;
+    border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 1rem;
+  }}
+  button {{
+    margin-top: .9rem; width: 100%; padding: .7rem; border: none; border-radius: 10px;
+    background: #6366f1; color: white; font-size: 1rem; font-weight: 600; cursor: pointer;
+  }}
+  button:hover {{ background: #4f46e5; }}
+  .error {{ color: #f87171; font-size: .8rem; min-height: 1rem; margin-top: .6rem; }}
+</style>
+</head>
+<body>
+  <form class="card" id="gate">
+    <h1>{html.escape(APP_NAME)}</h1>
+    <p>Enter your invitation code to continue.</p>
+    <input id="code" type="password" autocomplete="off" autofocus placeholder="Invitation code">
+    <button type="submit">Enter</button>
+    <div class="error" id="error"></div>
+  </form>
+  <script>
+    const form = document.getElementById('gate');
+    const error = document.getElementById('error');
+    form.addEventListener('submit', async (e) => {{
+      e.preventDefault();
+      error.textContent = '';
+      const code = document.getElementById('code').value;
+      const res = await fetch('/api/access', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{ code }}),
+      }});
+      if (res.ok) {{
+        window.location.reload();
+      }} else {{
+        error.textContent = 'Invalid invitation code.';
+      }}
+    }});
+  </script>
+</body>
+</html>""".encode("utf-8")
 
 
 def public_info(info: dict[str, Any]) -> dict[str, Any]:
@@ -596,6 +722,8 @@ def ydl_options(browser: str = "none", extra: Optional[dict[str, Any]] = None) -
     }
     if browser != "none":
         options["cookiesfrombrowser"] = (browser,)
+    elif COOKIES_FILE:
+        options["cookiefile"] = COOKIES_FILE
     if extra:
         options.update(extra)
     return options
@@ -795,8 +923,25 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
         return True
 
+    def serve_gate(self) -> None:
+        body = gate_page()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def has_access(self) -> bool:
+        return cookie_has_access(self.headers.get("Cookie"))
+
     def do_GET(self) -> None:
         if self.require_auth():
+            return
+        if not self.has_access():
+            if urlparse(self.path).path.startswith("/api/"):
+                return json_response(self, {"error": "Access denied"}, 403)
+            self.serve_gate()
             return
         parsed = urlparse(self.path)
         if parsed.path == "/":
@@ -867,6 +1012,21 @@ class AppHandler(SimpleHTTPRequestHandler):
         except json.JSONDecodeError:
             return json_response(self, {"error": "Invalid JSON"}, 400)
 
+        if self.path == "/api/access":
+            if not code_is_valid(payload.get("code")):
+                return json_response(self, {"error": "Invalid invitation code"}, 403)
+            body = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", access_cookie_header())
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if not self.has_access():
+            return json_response(self, {"error": "Access denied"}, 403)
+
         if self.path == "/api/info":
             response_payload, status = video_info_payload(payload)
             return json_response(self, response_payload, status)
@@ -927,6 +1087,35 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
         auth_response = wsgi_auth_required(environ, start_response)
         if auth_response is not None:
             return auth_response
+
+        has_access = cookie_has_access(environ.get("HTTP_COOKIE"))
+
+        if method == "POST" and path == "/api/access":
+            try:
+                payload = read_wsgi_json(environ)
+            except json.JSONDecodeError:
+                return wsgi_json(start_response, {"error": "Invalid JSON"}, 400)
+            if not code_is_valid(payload.get("code")):
+                return wsgi_json(start_response, {"error": "Invalid invitation code"}, 403)
+            return wsgi_response(
+                start_response,
+                json.dumps({"ok": True}).encode("utf-8"),
+                200,
+                [
+                    ("Content-Type", "application/json; charset=utf-8"),
+                    ("Set-Cookie", access_cookie_header()),
+                ],
+            )
+
+        if not has_access:
+            if method == "GET" and path == "/":
+                return wsgi_response(
+                    start_response,
+                    gate_page(),
+                    200,
+                    [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")],
+                )
+            return wsgi_json(start_response, {"error": "Access denied"}, 403)
 
         if method == "GET":
             if path == "/":
