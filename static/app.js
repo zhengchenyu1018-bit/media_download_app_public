@@ -5,6 +5,9 @@ const previewButton = document.querySelector("#previewButton");
 const downloadButton = document.querySelector("#downloadButton");
 const qualitySelect = document.querySelector("#quality");
 const browserSelect = document.querySelector("#browser");
+const cookiesText = document.querySelector("#cookiesText");
+const cookiesFile = document.querySelector("#cookiesFile");
+const cookiesClear = document.querySelector("#cookiesClear");
 const preview = document.querySelector("#preview");
 const thumbnail = document.querySelector("#thumbnail");
 const videoTitle = document.querySelector("#videoTitle");
@@ -85,6 +88,10 @@ function selectedMode() {
 
 function selectedBrowser() {
   return browserSelect.value || "none";
+}
+
+function pastedCookies() {
+  return cookiesText.value.trim() ? cookiesText.value : "";
 }
 
 function formatDuration(seconds) {
@@ -168,6 +175,25 @@ imageUrlInput.addEventListener("input", () => {
   scheduleImagePreview();
 });
 
+cookiesFile.addEventListener("change", async () => {
+  const file = cookiesFile.files[0];
+  if (!file) return;
+  try {
+    cookiesText.value = await file.text();
+    setStatus("cookies.txt loaded");
+  } catch {
+    setStatus("Could not read that cookies file");
+  } finally {
+    cookiesFile.value = "";
+  }
+});
+
+cookiesClear.addEventListener("click", () => {
+  cookiesText.value = "";
+  cookiesFile.value = "";
+  setStatus("Cookies cleared");
+});
+
 function renderHistory(items) {
   const history = Array.isArray(items) ? items.slice(0, 5) : [];
   historyList.textContent = "";
@@ -245,7 +271,7 @@ previewButton.addEventListener("click", async () => {
   fileLink.classList.add("hidden");
 
   try {
-    const { video } = await postJson("/api/info", { url, browser: selectedBrowser() });
+    const { video } = await postJson("/api/info", { url, browser: selectedBrowser(), cookies: pastedCookies() });
     preview.classList.remove("hidden");
     thumbnail.src = video.thumbnail || "";
     thumbnail.hidden = !video.thumbnail;
@@ -372,6 +398,7 @@ form.addEventListener("submit", async (event) => {
       mode: selectedMode(),
       quality: selectedQuality(),
       browser: selectedBrowser(),
+      cookies: pastedCookies(),
     });
     if (job) {
       renderJob(job);

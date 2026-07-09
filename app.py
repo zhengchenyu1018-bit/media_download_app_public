@@ -679,6 +679,7 @@ def image_preview_bytes(url: str, browser: str = "none") -> tuple[bytes, str]:
 
 def friendly_error(error: Exception, url: str = "", quality: str = "compatible") -> str:
     message = str(error)
+    lowered = message.lower()
     if "HTTP Error 403" in message or "Forbidden" in message:
         if is_youtube_url(url):
             if quality != "compatible":
@@ -699,12 +700,58 @@ def friendly_error(error: Exception, url: str = "", quality: str = "compatible")
             "the cookies menu and try again. Also make sure the video is public "
             "or that you have permission to download it."
         )
-    if "Sign in" in message or "login" in message.lower():
-        return "This video appears to require sign-in. Choose your browser in the cookies menu and try again."
+    if "Sign in" in message or "login" in message.lower() or "not a bot" in lowered:
+        return (
+            "This video requires sign-in. Open “Use my YouTube account”, "
+            "paste your cookies.txt, and try again."
+        )
     return message
 
 
-def ydl_options(browser: str = "none", extra: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+MAX_COOKIE_BYTES = 256 * 1024
+
+
+def normalize_cookies(cookies_text: str) -> str:
+    """Coerce pasted cookie text into a yt-dlp-acceptable Netscape file."""
+    text = (cookies_text or "").strip()
+    if not text:
+        return ""
+    first_line = text.splitlines()[0].lstrip()
+    if not first_line.startswith("#"):
+        text = "# Netscape HTTP Cookie File\n" + text
+    return text + "\n"
+
+
+def write_cookie_tempfile(cookies_text: str) -> Optional[str]:
+    """Write per-request cookies to a private temp file; caller must delete it."""
+    text = normalize_cookies(cookies_text)
+    if not text:
+        return None
+    fd, path = tempfile.mkstemp(prefix="ytc-", suffix=".txt")
+    try:
+        os.chmod(path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    except Exception:
+        cleanup_cookie_tempfile(path)
+        raise
+    return path
+
+
+def cleanup_cookie_tempfile(path: Optional[str]) -> None:
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def ydl_options(
+    browser: str = "none",
+    extra: Optional[dict[str, Any]] = None,
+    cookiefile: Optional[str] = None,
+) -> dict[str, Any]:
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -720,7 +767,11 @@ def ydl_options(browser: str = "none", extra: Optional[dict[str, Any]] = None) -
             "Accept-Language": "en-US,en;q=0.9",
         },
     }
-    if browser != "none":
+    # Per-request cookies (the user's own account) take precedence over a
+    # server browser profile or a server-wide cookies file.
+    if cookiefile:
+        options["cookiefile"] = cookiefile
+    elif browser != "none":
         options["cookiesfrombrowser"] = (browser,)
     elif COOKIES_FILE:
         options["cookiefile"] = COOKIES_FILE
@@ -747,19 +798,26 @@ def video_info_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
     url = str(payload.get("url", "")).strip()
     browser = str(payload.get("browser", "none")).strip().lower()
+    cookies_text = str(payload.get("cookies", "") or "")
     if not url:
         return {"error": "Paste a video URL first."}, 400
     if browser not in BROWSER_COOKIE_SOURCES:
         return {"error": "Unknown browser cookie source."}, 400
     if IS_VERCEL and browser != "none":
         return {"error": "Browser cookies are only available when the app runs on your computer."}, 400
+    if len(cookies_text.encode("utf-8")) > MAX_COOKIE_BYTES:
+        return {"error": "Cookies are too large. Paste only your cookies.txt contents."}, 400
 
+    cookie_path = None
     try:
-        with yt_dlp.YoutubeDL(ydl_options(browser)) as ydl:
+        cookie_path = write_cookie_tempfile(cookies_text)
+        with yt_dlp.YoutubeDL(ydl_options(browser, cookiefile=cookie_path)) as ydl:
             info = ydl.extract_info(url, download=False)
         return {"video": public_info(info)}, 200
     except Exception as exc:  # noqa: BLE001
         return {"error": friendly_error(exc, url)}, 400
+    finally:
+        cleanup_cookie_tempfile(cookie_path)
 
 
 def is_youtube_url(url: str) -> bool:
@@ -806,6 +864,7 @@ def start_download_payload(payload: dict[str, Any], inline: bool = False) -> tup
     mode = str(payload.get("mode", "video"))
     quality = str(payload.get("quality", "compatible")).strip().lower()
     browser = str(payload.get("browser", "none")).strip().lower()
+    cookies_text = str(payload.get("cookies", "") or "")
     if mode == "audio":
         quality = "audio"
     if not url:
@@ -818,13 +877,17 @@ def start_download_payload(payload: dict[str, Any], inline: bool = False) -> tup
         return {"error": "Unknown browser cookie source."}, 400
     if IS_VERCEL and browser != "none":
         return {"error": "Browser cookies are only available when the app runs on your computer."}, 400
+    if len(cookies_text.encode("utf-8")) > MAX_COOKIE_BYTES:
+        return {"error": "Cookies are too large. Paste only your cookies.txt contents."}, 400
 
     job_id = uuid.uuid4().hex
     set_job(job_id, id=job_id, status="queued", progress=0, message="Queued")
     if inline:
-        download_worker(job_id, url, quality, browser)
+        download_worker(job_id, url, quality, browser, cookies_text)
     else:
-        thread = threading.Thread(target=download_worker, args=(job_id, url, quality, browser), daemon=True)
+        thread = threading.Thread(
+            target=download_worker, args=(job_id, url, quality, browser, cookies_text), daemon=True
+        )
         thread.start()
     payload = {"job_id": job_id}
     job = get_job(job_id)
@@ -833,7 +896,7 @@ def start_download_payload(payload: dict[str, Any], inline: bool = False) -> tup
     return payload, 202
 
 
-def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
+def download_worker(job_id: str, url: str, quality: str, browser: str, cookies_text: str = "") -> None:
     DOWNLOAD_DIR.mkdir(exist_ok=True)
     set_job(job_id, status="starting", progress=0, message="Preparing download")
 
@@ -866,6 +929,7 @@ def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
         )
 
     before = {path.name for path in DOWNLOAD_DIR.glob("*") if path.is_file()}
+    cookie_path = write_cookie_tempfile(cookies_text)
     options = ydl_options(browser, {
         "format": fmt,
         "outtmpl": str(DOWNLOAD_DIR / "%(title).70s [%(extractor)s-%(id).30s].%(ext)s"),
@@ -875,7 +939,7 @@ def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
         "postprocessors": postprocessors,
         "merge_output_format": "mp4",
         "extractor_args": youtube_extractor_args(url),
-    })
+    }, cookiefile=cookie_path)
 
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
@@ -905,6 +969,8 @@ def download_worker(job_id: str, url: str, quality: str, browser: str) -> None:
             set_job(job_id, status="complete", progress=100, message="Download complete")
     except Exception as exc:  # noqa: BLE001 - show a useful app-level error to the UI
         set_job(job_id, status="error", progress=0, message=friendly_error(exc, url, quality))
+    finally:
+        cleanup_cookie_tempfile(cookie_path)
 
 
 class AppHandler(SimpleHTTPRequestHandler):

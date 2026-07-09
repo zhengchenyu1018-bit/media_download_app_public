@@ -48,6 +48,30 @@
             </label>
           </div>
 
+          <details class="cookie-box" id="cookieBox">
+            <summary>Use my YouTube account (for sign-in videos)</summary>
+            <div class="cookie-body">
+              <p class="cookie-hint">
+                Some videos require sign-in. While logged into YouTube, export your
+                <code>cookies.txt</code> with the “Get cookies.txt LOCALLY” browser
+                extension, then paste it below or upload the file.
+              </p>
+              <textarea id="cookiesText" rows="4" spellcheck="false" autocomplete="off"
+                placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;..."></textarea>
+              <div class="cookie-actions">
+                <label class="cookie-file" for="cookiesFile">
+                  Upload cookies.txt
+                  <input id="cookiesFile" type="file" accept=".txt,text/plain" />
+                </label>
+                <button type="button" id="cookiesClear">Clear</button>
+              </div>
+              <p class="cookie-warning">
+                ⚠️ Your cookies grant access to your account. They are used only for
+                your download and are never saved on the server. Prefer a secondary account.
+              </p>
+            </div>
+          </details>
+
           <div class="actions">
             <button type="button" id="previewButton">Find video</button>
             <button type="submit" id="downloadButton">Download MP4</button>
