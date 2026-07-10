@@ -18,23 +18,15 @@ const meterFill = document.querySelector("#meterFill");
 const fileLink = document.querySelector("#fileLink");
 const historyList = document.querySelector("#historyList");
 const historyEmpty = document.querySelector("#historyEmpty");
-const imageForm = document.querySelector("#imageForm");
-const imageUrlInput = document.querySelector("#imageUrl");
-const imagePasteButton = document.querySelector("#imagePasteButton");
-const imageDownloadButton = document.querySelector("#imageDownloadButton");
 const imagePreview = document.querySelector("#imagePreview");
 const imagePreviewImg = document.querySelector("#imagePreviewImg");
 const imagePreviewTitle = document.querySelector("#imagePreviewTitle");
 const imagePreviewMeta = document.querySelector("#imagePreviewMeta");
-const imageStatusText = document.querySelector("#imageStatusText");
-const imageFileLink = document.querySelector("#imageFileLink");
 
 let pollTimer = null;
-let resolvedImage = null;
-let resolvedImageInput = "";
-let imageBusy = false;
-let imagePreviewTimer = null;
-let imagePreviewRequest = 0;
+let resolved = null; // { type: "video" | "image", data, url }
+let resolveTimer = null;
+let resolveRequest = 0;
 
 function setStatus(message, progress = null) {
   statusText.textContent = message;
@@ -45,37 +37,6 @@ function setStatus(message, progress = null) {
 function setBusy(isBusy) {
   previewButton.disabled = isBusy;
   downloadButton.disabled = isBusy;
-}
-
-function setImageBusy(isBusy) {
-  imageBusy = isBusy;
-  imageDownloadButton.disabled = isBusy;
-  imagePasteButton.disabled = isBusy;
-}
-
-function setImageStatus(message) {
-  imageStatusText.textContent = message;
-}
-
-function clearImagePreview() {
-  resolvedImage = null;
-  resolvedImageInput = "";
-  imagePreview.classList.add("hidden");
-  imagePreviewImg.removeAttribute("src");
-  imagePreviewTitle.textContent = "";
-  imagePreviewMeta.textContent = "";
-  imageFileLink.classList.add("hidden");
-  imageDownloadButton.disabled = imageBusy;
-}
-
-function renderImagePreview(image, inputUrl) {
-  resolvedImage = image;
-  resolvedImageInput = inputUrl;
-  imagePreviewImg.src = image.preview_url || image.source_url || "";
-  imagePreviewTitle.textContent = image.title || "Image found";
-  imagePreviewMeta.textContent = [image.filename, image.content_type].filter(Boolean).join(" · ");
-  imagePreview.classList.remove("hidden");
-  imageDownloadButton.disabled = imageBusy;
 }
 
 function selectedQuality() {
@@ -139,60 +100,191 @@ async function postJson(path, data) {
 }
 
 function updateDownloadLabel() {
+  if (resolved && resolved.type === "image") {
+    downloadButton.textContent = "Download Image";
+    return;
+  }
   downloadButton.textContent = selectedQuality() === "audio" ? "Download MP3" : "Download MP4";
 }
 
-qualitySelect.addEventListener("change", updateDownloadLabel);
-updateDownloadLabel();
-clearImagePreview();
+function clearResolved() {
+  resolved = null;
+  preview.classList.add("hidden");
+  thumbnail.removeAttribute("src");
+  videoTitle.textContent = "";
+  videoMeta.textContent = "";
+  imagePreview.classList.add("hidden");
+  imagePreviewImg.removeAttribute("src");
+  imagePreviewTitle.textContent = "";
+  imagePreviewMeta.textContent = "";
+  updateDownloadLabel();
+}
 
-browserSelect.addEventListener("change", () => {
-  if (imageUrlInput.value.trim()) {
-    scheduleImagePreview(0);
+function renderVideoPreview(video) {
+  imagePreview.classList.add("hidden");
+  thumbnail.src = video.thumbnail || "";
+  thumbnail.hidden = !video.thumbnail;
+  videoTitle.textContent = video.title;
+  videoMeta.textContent = [video.uploader, formatDuration(video.duration)].filter(Boolean).join(" · ");
+  preview.classList.remove("hidden");
+}
+
+function renderImagePreview(image) {
+  preview.classList.add("hidden");
+  imagePreviewImg.src = image.preview_url || image.source_url || "";
+  imagePreviewTitle.textContent = image.title || "Image found";
+  imagePreviewMeta.textContent = [image.filename, image.content_type].filter(Boolean).join(" · ");
+  imagePreview.classList.remove("hidden");
+}
+
+function scheduleResolve(delay = 800) {
+  clearTimeout(resolveTimer);
+  resolveRequest += 1;
+  clearResolved();
+  const url = urlInput.value.trim();
+  if (!/^https?:\/\/\S+\.\S+/i.test(url)) {
+    setStatus("Ready");
+    return;
   }
-});
+  const requestId = resolveRequest;
+  resolveTimer = setTimeout(() => {
+    findMedia(requestId);
+  }, delay);
+}
 
-pasteButton.addEventListener("click", async () => {
-  try {
-    urlInput.value = await navigator.clipboard.readText();
-    urlInput.focus();
-  } catch {
-    setStatus("Clipboard access was blocked by the browser");
+async function findMedia(requestId = ++resolveRequest) {
+  const url = urlInput.value.trim();
+  if (!url) {
+    setStatus("Paste a video or image URL first");
+    return null;
   }
-});
 
-imagePasteButton.addEventListener("click", async () => {
+  setBusy(true);
+  setStatus("Checking link");
+  fileLink.classList.add("hidden");
+
   try {
-    imageUrlInput.value = await navigator.clipboard.readText();
-    scheduleImagePreview(0);
-    imageUrlInput.focus();
-  } catch {
-    setImageStatus("Clipboard access was blocked by the browser");
-  }
-});
-
-imageUrlInput.addEventListener("input", () => {
-  scheduleImagePreview();
-});
-
-cookiesFile.addEventListener("change", async () => {
-  const file = cookiesFile.files[0];
-  if (!file) return;
-  try {
-    cookiesText.value = await file.text();
-    setStatus("cookies.txt loaded");
-  } catch {
-    setStatus("Could not read that cookies file");
+    const payload = await postJson("/api/resolve", {
+      url,
+      browser: selectedBrowser(),
+      cookies: pastedCookies(),
+    });
+    if (requestId !== resolveRequest || urlInput.value.trim() !== url) {
+      return null;
+    }
+    if (payload.type === "image") {
+      resolved = { type: "image", data: payload.image, url };
+      renderImagePreview(payload.image);
+      setStatus("Image found", 100);
+    } else {
+      resolved = { type: "video", data: payload.video, url };
+      renderVideoPreview(payload.video);
+      setStatus("Video found", 100);
+    }
+    updateDownloadLabel();
+    return resolved;
+  } catch (error) {
+    if (requestId === resolveRequest) {
+      clearResolved();
+      setStatus(error.message);
+    }
+    return null;
   } finally {
-    cookiesFile.value = "";
+    if (requestId === resolveRequest) {
+      setBusy(false);
+    }
   }
-});
+}
 
-cookiesClear.addEventListener("click", () => {
-  cookiesText.value = "";
-  cookiesFile.value = "";
-  setStatus("Cookies cleared");
-});
+async function downloadImage(media) {
+  setBusy(true);
+  setStatus("Saving image");
+  fileLink.classList.add("hidden");
+
+  try {
+    const { image } = await postJson("/api/image-download", {
+      url: media.url,
+      image_url: media.data.source_url,
+      title: media.data.title,
+      browser: selectedBrowser(),
+    });
+    fileLink.href = image.download_url;
+    fileLink.download = image.filename || "";
+    fileLink.textContent = "Open saved image";
+    fileLink.classList.remove("hidden");
+    setStatus(image.filename ? `Saved: ${image.filename}` : "Saved", 100);
+    loadHistory();
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function startVideoDownload(url) {
+  clearInterval(pollTimer);
+  setBusy(true);
+  setStatus("Starting download", 0);
+  fileLink.classList.add("hidden");
+
+  try {
+    const { job_id: jobId, job } = await postJson("/api/download", {
+      url,
+      mode: selectedMode(),
+      quality: selectedQuality(),
+      browser: selectedBrowser(),
+      cookies: pastedCookies(),
+    });
+    if (job) {
+      renderJob(job);
+    }
+    if (!job || !["complete", "error"].includes(job.status)) {
+      pollTimer = setInterval(() => pollJob(jobId), 1000);
+      pollJob(jobId);
+    }
+  } catch (error) {
+    setStatus(error.message);
+    setBusy(false);
+  }
+}
+
+function renderJob(job) {
+  const progress = typeof job.progress === "number" ? Math.max(0, Math.min(100, job.progress)) : null;
+  setStatus(job.message || job.status, progress);
+
+  if (job.status === "complete") {
+    clearInterval(pollTimer);
+    setBusy(false);
+    if (job.download_url) {
+      fileLink.href = job.download_url;
+      fileLink.download = job.filename || "";
+      fileLink.textContent = "Save downloaded file";
+      fileLink.classList.remove("hidden");
+    }
+    loadHistory();
+  }
+
+  if (job.status === "error") {
+    clearInterval(pollTimer);
+    setBusy(false);
+    meterFill.style.width = "0%";
+  }
+}
+
+async function pollJob(jobId) {
+  try {
+    const response = await fetch(`/api/jobs/${jobId}`);
+    const job = await response.json();
+    if (!response.ok) {
+      throw new Error(job.error || "Could not read download status.");
+    }
+    renderJob(job);
+  } catch (error) {
+    clearInterval(pollTimer);
+    setStatus(error.message);
+    setBusy(false);
+  }
+}
 
 function renderHistory(items) {
   const history = Array.isArray(items) ? items.slice(0, 5) : [];
@@ -259,195 +351,71 @@ async function loadHistory() {
   }
 }
 
-previewButton.addEventListener("click", async () => {
-  const url = urlInput.value.trim();
-  if (!url) {
-    setStatus("Paste a video URL first");
-    return;
-  }
+qualitySelect.addEventListener("change", updateDownloadLabel);
 
-  setBusy(true);
-  setStatus("Checking video");
-  fileLink.classList.add("hidden");
-
-  try {
-    const { video } = await postJson("/api/info", { url, browser: selectedBrowser(), cookies: pastedCookies() });
-    preview.classList.remove("hidden");
-    thumbnail.src = video.thumbnail || "";
-    thumbnail.hidden = !video.thumbnail;
-    videoTitle.textContent = video.title;
-    videoMeta.textContent = [video.uploader, formatDuration(video.duration)].filter(Boolean).join(" · ");
-    setStatus("Video found", 100);
-  } catch (error) {
-    setStatus(error.message);
-    meterFill.style.width = "0%";
-  } finally {
-    setBusy(false);
+browserSelect.addEventListener("change", () => {
+  if (urlInput.value.trim()) {
+    scheduleResolve(0);
   }
 });
 
-function scheduleImagePreview(delay = 650) {
-  clearTimeout(imagePreviewTimer);
-  imagePreviewRequest += 1;
-  const requestId = imagePreviewRequest;
-  const url = imageUrlInput.value.trim();
+urlInput.addEventListener("input", () => {
+  scheduleResolve();
+});
 
-  clearImagePreview();
-  setImageBusy(false);
-  if (!url) {
-    setImageStatus("Ready");
-    return;
-  }
-
-  setImageStatus("Ready");
-  imagePreviewTimer = setTimeout(() => {
-    findImage(requestId);
-  }, delay);
-}
-
-async function findImage(requestId = ++imagePreviewRequest) {
-  const url = imageUrlInput.value.trim();
-  if (!url) {
-    setImageStatus("Paste an image or shared post link first");
-    return null;
-  }
-
-  setImageBusy(true);
-  setImageStatus("Finding image");
-  imageFileLink.classList.add("hidden");
-
+pasteButton.addEventListener("click", async () => {
   try {
-    const { image } = await postJson("/api/image-info", { url, browser: selectedBrowser() });
-    if (requestId !== imagePreviewRequest || imageUrlInput.value.trim() !== url) {
-      return null;
-    }
-    renderImagePreview(image, url);
-    setImageStatus("Image found");
-    return image;
-  } catch (error) {
-    if (requestId === imagePreviewRequest) {
-      clearImagePreview();
-      setImageStatus(error.message);
-    }
-    return null;
-  } finally {
-    if (requestId === imagePreviewRequest) {
-      setImageBusy(false);
-    }
+    urlInput.value = await navigator.clipboard.readText();
+    urlInput.focus();
+    scheduleResolve(0);
+  } catch {
+    setStatus("Clipboard access was blocked by the browser");
   }
-}
+});
 
-imageForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  clearTimeout(imagePreviewTimer);
-  imagePreviewRequest += 1;
-  const url = imageUrlInput.value.trim();
-  if (!url) {
-    setImageStatus("Paste an image or shared post link first");
-    return;
-  }
-
-  setImageBusy(true);
-  setImageStatus(resolvedImage && resolvedImageInput === url ? "Saving image" : "Finding image");
-  imageFileLink.classList.add("hidden");
-
+cookiesFile.addEventListener("change", async () => {
+  const file = cookiesFile.files[0];
+  if (!file) return;
   try {
-    let image = resolvedImage;
-    if (!image || resolvedImageInput !== url) {
-      const payload = await postJson("/api/image-info", { url, browser: selectedBrowser() });
-      image = payload.image;
-      renderImagePreview(image, url);
-    }
-
-    setImageStatus("Saving image");
-    const { image: savedImage } = await postJson("/api/image-download", {
-      url,
-      image_url: image.source_url,
-      title: image.title,
-      browser: selectedBrowser(),
-    });
-    imageFileLink.href = savedImage.download_url;
-    imageFileLink.download = savedImage.filename || "";
-    imageFileLink.textContent = "Open saved image";
-    imageFileLink.classList.remove("hidden");
-    setImageStatus(savedImage.filename ? `Saved locally: ${savedImage.filename}` : "Saved locally");
-    loadHistory();
-  } catch (error) {
-    setImageStatus(error.message);
+    cookiesText.value = await file.text();
+    setStatus("cookies.txt loaded");
+  } catch {
+    setStatus("Could not read that cookies file");
   } finally {
-    setImageBusy(false);
+    cookiesFile.value = "";
   }
+});
+
+cookiesClear.addEventListener("click", () => {
+  cookiesText.value = "";
+  cookiesFile.value = "";
+  setStatus("Cookies cleared");
+});
+
+previewButton.addEventListener("click", () => {
+  clearTimeout(resolveTimer);
+  findMedia();
 });
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const url = urlInput.value.trim();
   if (!url) {
-    setStatus("Paste a video URL first");
+    setStatus("Paste a video or image URL first");
     return;
   }
 
-  clearInterval(pollTimer);
-  setBusy(true);
-  setStatus("Starting download", 0);
-  fileLink.classList.add("hidden");
-
-  try {
-    const { job_id: jobId, job } = await postJson("/api/download", {
-      url,
-      mode: selectedMode(),
-      quality: selectedQuality(),
-      browser: selectedBrowser(),
-      cookies: pastedCookies(),
-    });
-    if (job) {
-      renderJob(job);
-    }
-    if (!job || !["complete", "error"].includes(job.status)) {
-      pollTimer = setInterval(() => pollJob(jobId), 1000);
-      pollJob(jobId);
-    }
-  } catch (error) {
-    setStatus(error.message);
-    setBusy(false);
+  clearTimeout(resolveTimer);
+  const media = resolved && resolved.url === url ? resolved : await findMedia();
+  if (!media) {
+    return;
+  }
+  if (media.type === "image") {
+    await downloadImage(media);
+  } else {
+    await startVideoDownload(url);
   }
 });
 
-function renderJob(job) {
-  const progress = typeof job.progress === "number" ? Math.max(0, Math.min(100, job.progress)) : null;
-  setStatus(job.message || job.status, progress);
-
-  if (job.status === "complete") {
-    clearInterval(pollTimer);
-    setBusy(false);
-    if (job.download_url) {
-      fileLink.href = job.download_url;
-      fileLink.download = job.filename || "";
-      fileLink.classList.remove("hidden");
-    }
-    loadHistory();
-  }
-
-  if (job.status === "error") {
-    clearInterval(pollTimer);
-    setBusy(false);
-    meterFill.style.width = "0%";
-  }
-}
-
-async function pollJob(jobId) {
-  try {
-    const response = await fetch(`/api/jobs/${jobId}`);
-    const job = await response.json();
-    if (!response.ok) {
-      throw new Error(job.error || "Could not read download status.");
-    }
-    renderJob(job);
-  } catch (error) {
-    clearInterval(pollTimer);
-    setStatus(error.message);
-    setBusy(false);
-  }
-}
-
+updateDownloadLabel();
 loadHistory();

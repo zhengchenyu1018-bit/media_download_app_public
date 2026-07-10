@@ -825,6 +825,67 @@ def is_youtube_url(url: str) -> bool:
     return "youtube.com" in host or "youtu.be" in host
 
 
+def has_dedicated_extractor(url: str) -> bool:
+    """True when a non-generic yt-dlp extractor recognizes this URL."""
+    if yt_dlp is None:
+        return False
+    for extractor in yt_dlp.extractor.gen_extractor_classes():
+        if extractor.ie_key() == "Generic":
+            continue
+        try:
+            if extractor.suitable(url):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def looks_like_image_url(url: str) -> bool:
+    return Path(unquote(urlparse(url).path)).suffix.lower() in IMAGE_EXTENSIONS
+
+
+def resolve_media_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Decide whether a URL is a video or an image and return its preview info.
+
+    Order matters: URLs a dedicated extractor knows (YouTube, X, LinkedIn, ...)
+    are tried as video first so photo posts on those sites still fall back to
+    the image flow, while unknown pages are tried as image first because a
+    plain page fetch is much cheaper than a generic yt-dlp extraction.
+    """
+    url = str(payload.get("url", "")).strip()
+    if not url:
+        return {"error": "Paste a video or image URL first."}, 400
+    if not valid_http_url(url):
+        return {"error": "Use a public link that starts with http or https."}, 400
+
+    if looks_like_image_url(url):
+        image_payload, status = image_info_payload(payload)
+        if status == 200:
+            return {"type": "image", **image_payload}, 200
+        return image_payload, status
+
+    if has_dedicated_extractor(url):
+        video_payload, status = video_info_payload(payload)
+        if status == 200:
+            return {"type": "video", **video_payload}, 200
+        # Photo posts on mixed-media sites (X, LinkedIn) fail video extraction
+        # and should fall back to the image flow, but on video-only sites the
+        # thumbnail would be a misleading result - surface the video error.
+        if not is_youtube_url(url):
+            image_payload, image_status = image_info_payload(payload)
+            if image_status == 200:
+                return {"type": "image", **image_payload}, 200
+        return video_payload, status
+
+    image_payload, status = image_info_payload(payload)
+    if status == 200:
+        return {"type": "image", **image_payload}, 200
+    video_payload, video_status = video_info_payload(payload)
+    if video_status == 200:
+        return {"type": "video", **video_payload}, 200
+    return image_payload, status
+
+
 def format_selector(url: str, quality: str) -> str:
     if quality == "audio":
         return "bestaudio/best"
@@ -1093,6 +1154,10 @@ class AppHandler(SimpleHTTPRequestHandler):
         if not self.has_access():
             return json_response(self, {"error": "Access denied"}, 403)
 
+        if self.path == "/api/resolve":
+            response_payload, status = resolve_media_payload(payload)
+            return json_response(self, response_payload, status)
+
         if self.path == "/api/info":
             response_payload, status = video_info_payload(payload)
             return json_response(self, response_payload, status)
@@ -1231,6 +1296,9 @@ def vercel_wsgi_app(environ: dict[str, Any], start_response: Any) -> list[bytes]
             except json.JSONDecodeError:
                 return wsgi_json(start_response, {"error": "Invalid JSON"}, 400)
 
+            if path == "/api/resolve":
+                response_payload, status = resolve_media_payload(payload)
+                return wsgi_json(start_response, response_payload, status)
             if path == "/api/info":
                 response_payload, status = video_info_payload(payload)
                 return wsgi_json(start_response, response_payload, status)

@@ -15,9 +15,9 @@
         </div>
 
         <form class="download-form" id="downloadForm">
-          <label for="url">Video URL</label>
+          <label for="url">Video or image URL</label>
           <div class="url-row">
-            <input id="url" name="url" type="url" placeholder="https://..." autocomplete="off" required />
+            <input id="url" name="url" type="url" placeholder="https://youtube.com/... , https://x.com/... , or an image link" autocomplete="off" required />
             <button type="button" id="pasteButton" title="Paste from clipboard">Paste</button>
           </div>
 
@@ -73,48 +73,24 @@
           </details>
 
           <div class="actions">
-            <button type="button" id="previewButton">Find video</button>
-            <button type="submit" id="downloadButton">Download MP4</button>
+            <button type="button" id="previewButton">Find media</button>
+            <button type="submit" id="downloadButton">Download</button>
           </div>
         </form>
-
-        <section class="tool-section" aria-label="Image downloader">
-          <div class="section-heading">
-            <p class="eyebrow">Image downloader</p>
-            <h2>Download images from shared links</h2>
-          </div>
-
-          <form class="download-form" id="imageForm">
-            <label for="imageUrl">Image or post URL</label>
-            <div class="url-row">
-              <input id="imageUrl" name="imageUrl" type="url" placeholder="https://linkedin.com/... or https://x.com/..." autocomplete="off" required />
-              <button type="button" id="imagePasteButton" title="Paste from clipboard">Paste</button>
-            </div>
-
-            <div class="actions">
-              <button type="submit" id="imageDownloadButton">Download Image</button>
-            </div>
-          </form>
-
-          <article class="image-preview hidden" id="imagePreview" aria-live="polite">
-            <img id="imagePreviewImg" alt="Image preview" referrerpolicy="no-referrer" />
-            <div>
-              <p id="imagePreviewTitle"></p>
-              <span id="imagePreviewMeta"></span>
-            </div>
-          </article>
-
-          <div class="image-status-row" aria-live="polite">
-            <span id="imageStatusText">Ready</span>
-            <a class="download-link hidden" id="imageFileLink" href="#">Open saved image</a>
-          </div>
-        </section>
 
         <article class="preview hidden" id="preview" aria-live="polite">
           <img id="thumbnail" alt="" />
           <div>
             <p id="videoTitle"></p>
             <span id="videoMeta"></span>
+          </div>
+        </article>
+
+        <article class="image-preview hidden" id="imagePreview" aria-live="polite">
+          <img id="imagePreviewImg" alt="Image preview" referrerpolicy="no-referrer" />
+          <div>
+            <p id="imagePreviewTitle"></p>
+            <span id="imagePreviewMeta"></span>
           </div>
         </article>
 
