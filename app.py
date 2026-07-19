@@ -33,7 +33,7 @@ IS_VERCEL = bool(os.environ.get("VERCEL"))
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/tmp/video-downloads" if IS_VERCEL else str(ROOT / "downloads")))
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8080"))
-APP_NAME = "Download Web Videos/Images"
+APP_NAME = "Download Web Media"
 AUTH_USERNAME = os.environ.get("APP_USERNAME", "").strip()
 AUTH_PASSWORD = os.environ.get("APP_PASSWORD", "")
 INVITE_CODE = os.environ.get("INVITE_CODE", "letmein2024").strip()
@@ -192,28 +192,33 @@ def gate_page() -> bytes:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(APP_NAME)}</title>
 <style>
-  :root {{ color-scheme: light dark; }}
+  :root {{ color-scheme: light; }}
   body {{
     margin: 0; min-height: 100vh; display: flex; align-items: center;
-    justify-content: center; font-family: system-ui, -apple-system, sans-serif;
-    background: #0f172a; color: #e2e8f0;
+    justify-content: center;
+    font-family: "Instrument Sans", system-ui, -apple-system, sans-serif;
+    background: #ffffff; color: #0c1b33;
   }}
   .card {{
-    background: #1e293b; padding: 2rem; border-radius: 16px; width: 320px;
-    box-shadow: 0 20px 50px rgba(0,0,0,.4); text-align: center;
+    background: #ffffff; padding: 2rem; border-radius: 1rem; width: 330px;
+    border: 1px solid rgba(12, 27, 51, 0.14); text-align: center;
   }}
-  h1 {{ font-size: 1.15rem; margin: 0 0 .35rem; }}
-  p {{ font-size: .85rem; color: #94a3b8; margin: 0 0 1.25rem; }}
+  h1 {{ font-size: 1.2rem; margin: 0 0 .4rem; letter-spacing: -0.02em; }}
+  p {{ font-size: .85rem; color: #57688a; margin: 0 0 1.25rem; }}
   input {{
-    width: 100%; box-sizing: border-box; padding: .7rem .8rem; border-radius: 10px;
-    border: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 1rem;
+    width: 100%; box-sizing: border-box; padding: .7rem .8rem; border-radius: .75rem;
+    border: 1px solid rgba(12, 27, 51, 0.14); background: #ffffff; color: #0c1b33;
+    font-size: 1rem; outline: none;
   }}
+  input:focus {{ border-color: #2c429b; box-shadow: 0 0 0 3px rgba(44, 66, 155, 0.15); }}
   button {{
-    margin-top: .9rem; width: 100%; padding: .7rem; border: none; border-radius: 10px;
-    background: #6366f1; color: white; font-size: 1rem; font-weight: 600; cursor: pointer;
+    margin-top: .9rem; width: 100%; padding: .7rem; border: none; border-radius: .75rem;
+    background: #2c429b; color: white; font-size: .8rem; font-weight: 600;
+    letter-spacing: .1em; text-transform: uppercase;
+    font-family: "IBM Plex Mono", ui-monospace, monospace; cursor: pointer;
   }}
-  button:hover {{ background: #4f46e5; }}
-  .error {{ color: #f87171; font-size: .8rem; min-height: 1rem; margin-top: .6rem; }}
+  button:hover {{ background: #1f3076; }}
+  .error {{ color: #b3261e; font-size: .8rem; min-height: 1rem; margin-top: .6rem; }}
 </style>
 </head>
 <body>
@@ -767,6 +772,9 @@ def ydl_options(
             "Accept-Language": "en-US,en;q=0.9",
         },
     }
+    ffmpeg_location = os.environ.get("FFMPEG_LOCATION", "").strip()
+    if ffmpeg_location:
+        options["ffmpeg_location"] = ffmpeg_location
     # Per-request cookies (the user's own account) take precedence over a
     # server browser profile or a server-wide cookies file.
     if cookiefile:
@@ -1038,6 +1046,22 @@ class AppHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
+    # Default to revalidate-every-time caching so browsers never run a stale
+    # app.js against a newer index.html after a deploy.
+    def send_response(self, code: int, message: Optional[str] = None) -> None:
+        self._sent_cache_control = False
+        super().send_response(code, message)
+
+    def send_header(self, keyword: str, value: str) -> None:
+        if keyword.lower() == "cache-control":
+            self._sent_cache_control = True
+        super().send_header(keyword, value)
+
+    def end_headers(self) -> None:
+        if not getattr(self, "_sent_cache_control", False):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def require_auth(self) -> bool:
         if is_authorized(self.headers.get("Authorization")):
             return False
@@ -1204,7 +1228,7 @@ def serve_wsgi_file(start_response: Any, path: Path, as_attachment: bool = False
     if not path.exists() or not path.is_file():
         return wsgi_json(start_response, {"error": "Not found"}, 404)
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    headers = [("Content-Type", content_type)]
+    headers = [("Content-Type", content_type), ("Cache-Control", "no-cache")]
     if as_attachment:
         headers.append(("Content-Disposition", f'attachment; filename="{path.name}"'))
     return wsgi_response(start_response, path.read_bytes(), 200, headers)

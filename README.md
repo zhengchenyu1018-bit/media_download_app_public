@@ -1,4 +1,4 @@
-# Download Web Videos/Images
+# Download Web Media
 
 A small local web app for downloading web videos and public shared-link images from a pasted URL.
 
@@ -24,6 +24,25 @@ http://127.0.0.1:8080
 Downloaded files are saved in `downloads/`.
 
 Only download videos that you own, have permission to download, or are allowed to download under the site's terms.
+
+## Desktop app (Mac and Windows)
+
+`desktop.py` wraps the same server in a native window (pywebview), with no invitation gate. Files are saved to `~/Downloads/Video Downloads`, and ffmpeg is bundled via `imageio-ffmpeg` so users install nothing. Every user downloads with their own IP and their own browser cookies.
+
+Run from source:
+
+```bash
+.venv/bin/python -m pip install -r requirements-desktop.txt
+.venv/bin/python desktop.py
+```
+
+Build installables:
+
+- macOS (on a Mac): `packaging/build_mac.sh` → `dist/Download Web Media.app`
+- Windows (on a PC): `packaging\build_windows.bat` → `dist\Download Web Media.exe`
+- Both at once: the `Build desktop apps` GitHub Actions workflow (`.github/workflows/build-desktop.yml`) builds Apple Silicon, Intel Mac, and Windows artifacts. Run it from the repo's Actions tab, or push a `v*` tag.
+
+The apps are unsigned. On macOS, first launch requires right-click → Open (or `xattr -d com.apple.quarantine`); on Windows, SmartScreen shows a "More info → Run anyway" prompt. For wide distribution, sign the binaries (Apple Developer ID + notarization on macOS, Authenticode on Windows).
 
 ## Vercel
 
