@@ -772,11 +772,11 @@ def ydl_options(
             "Accept-Language": "en-US,en;q=0.9",
         },
     }
-        deno_path = ROOT / ("deno.exe" if os.name == "nt" else "deno")
+    deno_path = ROOT / ("deno.exe" if os.name == "nt" else "deno")
     if deno_path.is_file():
         options["js_runtimes"] = {"deno": {"path": str(deno_path)}}
-        
-        ffmpeg_location = os.environ.get("FFMPEG_LOCATION", "").strip()
+
+    ffmpeg_location = os.environ.get("FFMPEG_LOCATION", "").strip()
     if ffmpeg_location:
         options["ffmpeg_location"] = ffmpeg_location
     # Per-request cookies (the user's own account) take precedence over a
