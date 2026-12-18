@@ -919,9 +919,7 @@ def format_selector(url: str, quality: str) -> str:
 
 
 def youtube_extractor_args(url: str) -> dict[str, Any]:
-    if not is_youtube_url(url):
-        return {}
-    return {"youtube": {"player_client": ["android_vr"]}}
+    return {}
 
 
 def start_download_payload(payload: dict[str, Any], inline: bool = False) -> tuple[dict[str, Any], int]:
