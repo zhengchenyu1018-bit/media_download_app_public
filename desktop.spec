@@ -5,13 +5,20 @@ macOS: onedir .app bundle (dist/Download Web Media.app)
 Windows: single-file exe (dist/Download Web Media.exe)
 """
 import sys
+import shutil
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_all
 
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform == "win32"
 
-hiddenimports = ["imageio_ffmpeg"]
+ejs_datas, ejs_binaries, ejs_imports = collect_all("yt_dlp_ejs")
+
+deno_path = shutil.which("deno")
+deno_binaries = [(deno_path, ".")] if deno_path else []
+
+hiddenimports = ["imageio_ffmpeg"] + ejs_imports
+
 if IS_MAC:
     hiddenimports.append("webview.platforms.cocoa")
 elif IS_WIN:
@@ -20,14 +27,15 @@ elif IS_WIN:
 a = Analysis(
     ["desktop.py"],
     pathex=[],
-    binaries=[],
-    datas=[("static", "static")] + collect_data_files("imageio_ffmpeg"),
+    binaries=ejs_binaries + deno_binaries,
+    datas=[("static", "static")] + collect_data_files("imageio_ffmpeg") + ejs_datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
     excludes=[],
     noarchive=False,
 )
+
 
 pyz = PYZ(a.pure)
 
